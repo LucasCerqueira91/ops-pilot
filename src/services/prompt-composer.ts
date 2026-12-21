@@ -1,0 +1,51 @@
+import { z } from "zod";
+import {
+  ConversationMessageInputSchema,
+  type ConversationMessageInput,
+} from "../models/conversation.js";
+
+const UserMessageSchema = z.string().trim().min(1);
+
+export interface ComposedPrompt {
+  prompt: string;
+  history: ConversationMessageInput[];
+  historyMessages: number;
+}
+
+export interface PreparedHistory {
+  history: ConversationMessageInput[];
+  historyMessages: number;
+}
+
+export class PromptComposer {
+  limitHistory(history: ConversationMessageInput[]): PreparedHistory {
+    const parsedHistory = z.array(ConversationMessageInputSchema).parse(history);
+    const recentHistory = parsedHistory.slice(-12);
+    return {
+      history: recentHistory,
+      historyMessages: recentHistory.length,
+    };
+  }
+
+  compose(history: ConversationMessageInput[], message: string): ComposedPrompt {
+    const currentMessage = UserMessageSchema.parse(message);
+    const preparedHistory = this.limitHistory(history);
+
+    if (preparedHistory.history.length === 0) {
+      return {
+        prompt: currentMessage,
+        ...preparedHistory,
+      };
+    }
+
+    const transcript = preparedHistory.history
+      .map(({ role, content }) =>
+        `${role === "user" ? "User" : "Assistant"}: ${content}`,
+      )
+      .join("\n");
+    return {
+      prompt: `Conversation history:\n${transcript}\n\nCurrent user message:\n${currentMessage}`,
+      ...preparedHistory,
+    };
+  }
+}

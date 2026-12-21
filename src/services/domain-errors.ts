@@ -15,6 +15,14 @@ export class NotFoundError extends DomainError {
   }
 }
 
+export class ConversationNotFoundError extends DomainError {
+  readonly code = "CONVERSATION_NOT_FOUND";
+
+  constructor(conversationId: string) {
+    super(`Conversation "${conversationId}" was not found`);
+  }
+}
+
 export class ValidationError extends DomainError {
   readonly code = "VALIDATION_ERROR";
 

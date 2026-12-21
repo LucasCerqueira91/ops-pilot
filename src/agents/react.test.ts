@@ -67,10 +67,18 @@ test("ReAct uses the prebuilt graph, records ordered actions, and counts model c
   const result = await strategy.run({
     prompt: "list firing alerts",
     maxIterations: 1,
+    history: [
+      { role: "user", content: "Check the payment service" },
+      { role: "assistant", content: "The service is healthy." },
+    ],
   });
 
   assert.deepEqual(receivedInput, {
-    messages: [new HumanMessage("list firing alerts")],
+    messages: [
+      new HumanMessage("Check the payment service"),
+      new AIMessage("The service is healthy."),
+      new HumanMessage("list firing alerts"),
+    ],
   });
   assert.equal(receivedRecursionLimit, 3);
   assert.equal(callbackCount, 1);

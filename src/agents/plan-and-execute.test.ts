@@ -95,6 +95,38 @@ test("planner, executor, and replanner follow adjust and finish decisions", asyn
   );
 });
 
+test("Plan-and-Execute includes structured conversation history in its prompt", async () => {
+  let receivedInput = "";
+  const strategy = createPlanAndExecuteStrategy({
+    store: new MemoryOperationsStore(),
+    planner: async ({ input }) => {
+      receivedInput = input;
+      return { steps: [] };
+    },
+    executor: async () => {
+      throw new Error("Executor should not run for an empty plan");
+    },
+    replanner: async () => {
+      throw new Error("Replanner should not run for an empty plan");
+    },
+  });
+
+  const result = await strategy.run({
+    prompt: "Current request",
+    maxIterations: 2,
+    history: [
+      { role: "user", content: "Earlier question" },
+      { role: "assistant", content: "Earlier answer" },
+    ],
+  });
+
+  assert.equal(
+    receivedInput,
+    "Conversation history:\nUser: Earlier question\nAssistant: Earlier answer\n\nCurrent user message:\nCurrent request",
+  );
+  assert.equal(result.answer, "No additional operational steps are required.");
+});
+
 test("runs no more than eight steps when replans keep expanding the plan", async () => {
   let executions = 0;
   let replans = 0;

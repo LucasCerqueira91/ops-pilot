@@ -3,6 +3,8 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
+import { ConversationMessageInputSchema } from "../models/conversation.js";
+import { PromptComposer } from "../services/prompt-composer.js";
 import {
   contentToText,
   sanitizeTraceText,
@@ -59,6 +61,7 @@ const StrategyInputSchema = z
   .object({
     prompt: z.string().trim().min(1),
     maxIterations: z.number().int().positive(),
+    history: z.array(ConversationMessageInputSchema).optional(),
   })
   .strict();
 
@@ -130,7 +133,9 @@ export function createPlanAndExecuteStrategy(
   return {
     name: "plan-and-execute",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations } = StrategyInputSchema.parse(input);
+      const { prompt, maxIterations, history = [] } =
+        StrategyInputSchema.parse(input);
+      const composedPrompt = new PromptComposer().compose(history, prompt).prompt;
       const started = performance.now();
       const maxActions = Math.min(maxIterations, 8);
       const tools = createOpsTools(store, { fetch: options.fetch });
@@ -269,7 +274,7 @@ export function createPlanAndExecuteStrategy(
         .compile();
 
       const result = await graph.invoke({
-        input: prompt,
+        input: composedPrompt,
         plan: [],
         done: [],
         answer: "",

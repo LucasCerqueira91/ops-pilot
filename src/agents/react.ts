@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
+import { ConversationMessageInputSchema } from "../models/conversation.js";
 import {
   contentToText,
   sanitizeTraceText,
@@ -22,6 +23,7 @@ const StrategyInputSchema = z
   .object({
     prompt: z.string().trim().min(1),
     maxIterations: z.number().int().positive(),
+    history: z.array(ConversationMessageInputSchema).optional(),
   })
   .strict();
 
@@ -31,7 +33,7 @@ interface AgentState {
 
 interface ReactAgentRunner {
   stream(
-    input: { messages: HumanMessage[] },
+    input: { messages: BaseMessage[] },
     config: {
       recursionLimit: number;
       streamMode: "values";
@@ -78,7 +80,8 @@ export function createReactStrategy(
   return {
     name: "react",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations } = StrategyInputSchema.parse(input);
+      const { prompt, maxIterations, history = [] } =
+        StrategyInputSchema.parse(input);
       const started = performance.now();
       const tools = Object.values(createOpsTools(store, { fetch: options.fetch }));
       const model = modelFactory();
@@ -89,7 +92,16 @@ export function createReactStrategy(
 
       try {
         for await (const state of await agent.stream(
-          { messages: [new HumanMessage(prompt)] },
+          {
+            messages: [
+              ...history.map((message) =>
+                message.role === "user"
+                  ? new HumanMessage(message.content)
+                  : new AIMessage(message.content),
+              ),
+              new HumanMessage(prompt),
+            ],
+          },
           {
             recursionLimit,
             streamMode: "values",

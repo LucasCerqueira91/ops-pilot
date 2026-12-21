@@ -1,4 +1,5 @@
 import type { TraceEvent } from "./trace.js";
+import type { ConversationMessageInput } from "../models/conversation.js";
 
 export const BaseStrategyNameSchema = ["react", "plan-and-execute"] as const;
 export const StrategyNameSchema = [
@@ -11,6 +12,7 @@ export type StrategyName = (typeof StrategyNameSchema)[number];
 export interface StrategyInput {
   prompt: string;
   maxIterations: number;
+  history?: ConversationMessageInput[];
 }
 
 export interface StrategyResult {
