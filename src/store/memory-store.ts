@@ -2,11 +2,15 @@ import {
   AlertSchema,
   CreateIncidentSchema,
   IncidentSchema,
+  IncidentFilterSchema,
+  RunbookSchema,
   ServiceSchema,
   type Alert,
   type AlertStatus,
   type CreateIncident,
   type Incident,
+  type IncidentFilter,
+  type Runbook,
   type Service,
 } from "../models/domain.js";
 import {
@@ -16,6 +20,7 @@ import {
 import type { OperationsStore } from "./operations-store.js";
 import {
   createSeedData,
+  createSeedRunbooks,
   type OperationsData,
 } from "./seed-data.js";
 
@@ -69,8 +74,18 @@ export class MemoryOperationsStore implements OperationsStore {
       .map(copyAlert);
   }
 
-  async listIncidents(): Promise<Incident[]> {
-    return [...this.incidents.values()].map(copyIncident);
+  async listIncidents(status: IncidentFilter = "open"): Promise<Incident[]> {
+    const filter = IncidentFilterSchema.parse(status);
+    return [...this.incidents.values()]
+      .filter((incident) => filter === "all" || incident.status === filter)
+      .map(copyIncident);
+  }
+
+  async getRunbook(serviceId: string): Promise<Runbook> {
+    const runbooks: Runbook[] = createSeedRunbooks();
+    const runbook = runbooks.find((item) => item.serviceId === serviceId);
+    if (!runbook) throw new NotFoundError(`Runbook for service "${serviceId}" was not found`);
+    return RunbookSchema.parse({ ...runbook, updatedAt: new Date(runbook.updatedAt) });
   }
 
   async createIncident(input: CreateIncident): Promise<Incident> {
@@ -82,13 +97,14 @@ export class MemoryOperationsStore implements OperationsStore {
       status: "open",
       createdAt: this.clock(),
       resolvedAt: null,
+      summary: null,
     });
     await this.persistSnapshot({ incidents: [...this.incidents.values(), incident] });
     this.incidents.set(incident.id, incident);
     return copyIncident(incident);
   }
 
-  async resolveIncident(id: string): Promise<Incident> {
+  async resolveIncident(id: string, summary?: string): Promise<Incident> {
     const incident = this.incidents.get(id);
     if (!incident) throw new NotFoundError(`Incident "${id}" was not found`);
     if (incident.status !== "open") {
@@ -98,6 +114,7 @@ export class MemoryOperationsStore implements OperationsStore {
       ...incident,
       status: "resolved",
       resolvedAt: this.clock(),
+      summary: summary?.trim() || null,
     });
     await this.persistSnapshot({
       incidents: [...this.incidents.values()].map((item) =>

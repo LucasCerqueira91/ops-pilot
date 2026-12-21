@@ -49,6 +49,7 @@ export interface ReactStrategyOptions {
   store?: OperationsStore;
   modelFactory?: typeof createModel;
   agentFactory?: AgentFactory;
+  fetch?: typeof globalThis.fetch;
 }
 
 const defaultAgentFactory: AgentFactory = (model, tools) => {
@@ -79,7 +80,7 @@ export function createReactStrategy(
     async run(input: StrategyInput) {
       const { prompt, maxIterations } = StrategyInputSchema.parse(input);
       const started = performance.now();
-      const tools = Object.values(createOpsTools(store));
+      const tools = Object.values(createOpsTools(store, { fetch: options.fetch }));
       const model = modelFactory();
       const agent = agentFactory(model, tools);
       const recursionLimit = 2 * maxIterations + 1;
@@ -141,14 +142,14 @@ function toTrace(messages: BaseMessage[]): TraceEvent[] {
     if (message instanceof AIMessage) {
       for (const call of message.tool_calls ?? []) {
         const toolName = z
-          .enum(["list_alerts", "open_incident", "resolve_incident"])
+          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status"])
           .parse(call.name);
         trace.push({
           type: "action",
           tool: toolName,
           args: z
             .record(z.string(), z.unknown())
-            .parse(sanitizeTraceValue(call.args)),
+            .parse(sanitizeTraceValue(call.args ?? {})),
         });
       }
       if ((message.tool_calls ?? []).length === 0) {
@@ -161,7 +162,7 @@ function toTrace(messages: BaseMessage[]): TraceEvent[] {
       trace.push({
         type: "observation",
         tool: z
-          .enum(["list_alerts", "open_incident", "resolve_incident"])
+          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status"])
           .parse(message.name),
         result: sanitizeTraceText(contentToText(message.content)),
       });
@@ -169,5 +170,3 @@ function toTrace(messages: BaseMessage[]): TraceEvent[] {
   }
   return trace;
 }
-
-export const reactStrategy = createReactStrategy();

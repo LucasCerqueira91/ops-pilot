@@ -1,6 +1,11 @@
 import type { TraceEvent } from "./trace.js";
 
-export const StrategyNameSchema = ["react", "plan-and-execute"] as const;
+export const BaseStrategyNameSchema = ["react", "plan-and-execute"] as const;
+export const StrategyNameSchema = [
+  ...BaseStrategyNameSchema,
+  "reflect:react",
+  "reflect:plan-and-execute",
+] as const;
 export type StrategyName = (typeof StrategyNameSchema)[number];
 
 export interface StrategyInput {

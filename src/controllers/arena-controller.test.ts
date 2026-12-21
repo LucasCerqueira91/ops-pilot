@@ -64,3 +64,21 @@ test("runs selected strategies with the same request and isolated stores", async
   assert.notEqual(stores[0], stores[1]);
   assert.equal(result.results.length, 2);
 });
+
+test("parses reflected strategy selections", () => {
+  assert.deepEqual(
+    parseArenaArgs([
+      "--strategies",
+      "reflect:react,reflect:plan-and-execute",
+      "verify alerts",
+    ]),
+    {
+      strategies: ["reflect:react", "reflect:plan-and-execute"],
+      maxIterations: 5,
+      prompt: "verify alerts",
+    },
+  );
+  assert.throws(() =>
+    parseArenaArgs(["--strategies", "reflect:unknown", "verify alerts"]),
+  );
+});

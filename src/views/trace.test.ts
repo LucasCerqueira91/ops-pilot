@@ -39,6 +39,16 @@ test("formats each trace variant in order with action arguments", () => {
   );
 });
 
+test("formats reflection approvals and rejections", () => {
+  const formatted = formatTrace([
+    { type: "critique", summary: "Aprovada", approved: true, feedback: "The evidence supports the answer." },
+    { type: "critique", summary: "Reprovada", approved: false, feedback: "Include the alert identifier." },
+  ]);
+
+  assert.match(formatted, /Crítica Aprovada: The evidence supports the answer/);
+  assert.match(formatted, /Crítica Reprovada: Include the alert identifier/);
+});
+
 test("redacts credential-like values before rendering", () => {
   const formatted = formatTrace([
     {

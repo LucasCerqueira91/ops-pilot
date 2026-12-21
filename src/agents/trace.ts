@@ -12,7 +12,19 @@ export type PlannedToolStep =
     }
   | {
       tool: "resolve_incident";
-      args: { id: string };
+      args: { id: string; summary?: string };
+    }
+  | {
+      tool: "list_incidents";
+      args: { status: "open" | "resolved" | "all" };
+    }
+  | {
+      tool: "consultar_runbook";
+      args: { service: string };
+    }
+  | {
+      tool: "check_provider_status";
+      args: { provider: "github" | "cloudflare" };
     };
 
 export type TraceEvent =
@@ -20,7 +32,7 @@ export type TraceEvent =
   | { type: "action"; tool: PlannedToolStep["tool"]; args: Record<string, unknown> }
   | { type: "observation"; tool: PlannedToolStep["tool"]; result: string }
   | { type: "plan"; steps: string[] }
-  | { type: "critique"; summary: string }
+  | { type: "critique"; summary: string; approved?: boolean; feedback?: string }
   | { type: "answer"; content: string };
 
 export type { CreateIncident };

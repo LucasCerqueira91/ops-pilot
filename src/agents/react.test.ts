@@ -15,13 +15,10 @@ test("ReAct uses the prebuilt graph, records ordered actions, and counts model c
   const strategy = createReactStrategy({
     store: new MemoryOperationsStore(),
     modelFactory: () =>
-      new ChatOpenAI({
-        model: "test-model",
-        apiKey: "test-key-not-for-network-use",
-      }),
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
     agentFactory: (model, tools) => {
       assert.ok(model instanceof ChatOpenAI);
-      assert.equal(tools.length, 3);
+      assert.equal(tools.length, 6);
       return {
         async *stream(input, config) {
           receivedInput = input;
@@ -156,4 +153,43 @@ test("reports an empty final model response instead of returning a blank answer"
     }),
     /OpenRouter returned an empty response/,
   );
+});
+
+test("ReAct exposes provider status tool with injected fetch", async () => {
+  let fetchedUrl = "";
+  const strategy = createReactStrategy({
+    store: new MemoryOperationsStore(),
+    modelFactory: () =>
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+    fetch: async (input) => {
+      fetchedUrl = String(input);
+      return Response.json({ status: { indicator: "none", description: "All systems operational" } });
+    },
+    agentFactory: (_model, tools) => ({
+      async *stream() {
+        const statusTool = tools.find((item) => item.name === "check_provider_status");
+        assert.ok(statusTool);
+        const content = await statusTool.invoke({ provider: "github" });
+        yield {
+          messages: [
+            new AIMessage({
+              content: "",
+              tool_calls: [{ id: "status-1", name: "check_provider_status", args: { provider: "github" }, type: "tool_call" }],
+            }),
+            new ToolMessage({ content, tool_call_id: "status-1", name: "check_provider_status" }),
+            new AIMessage("GitHub status is operational."),
+          ],
+        };
+      },
+    }),
+  });
+
+  const result = await strategy.run({ prompt: "Check GitHub status", maxIterations: 1 });
+
+  assert.equal(fetchedUrl, "https://www.githubstatus.com/api/v2/status.json");
+  assert.deepEqual(result.trace.map((event) => event.type), ["action", "observation", "answer"]);
+  assert.equal(result.trace[1]?.type, "observation");
+  if (result.trace[1]?.type === "observation") {
+    assert.equal(result.trace[1].result, "none: All systems operational");
+  }
 });

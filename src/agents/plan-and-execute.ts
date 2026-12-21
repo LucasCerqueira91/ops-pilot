@@ -12,6 +12,9 @@ import type { OperationsStore } from "../store/operations-store.js";
 import { MemoryOperationsStore } from "../store/memory-store.js";
 import {
   ListAlertsInputSchema,
+  ListIncidentsInputSchema,
+  ConsultarRunbookInputSchema,
+  CheckProviderStatusInputSchema,
   OpenIncidentInputSchema,
   ResolveIncidentInputSchema,
   createOpsTools,
@@ -39,6 +42,9 @@ const ExecutionSchema = z.discriminatedUnion("tool", [
     tool: z.literal("resolve_incident"),
     args: ResolveIncidentInputSchema,
   }),
+  z.object({ tool: z.literal("list_incidents"), args: ListIncidentsInputSchema }),
+  z.object({ tool: z.literal("consultar_runbook"), args: ConsultarRunbookInputSchema }),
+  z.object({ tool: z.literal("check_provider_status"), args: CheckProviderStatusInputSchema }),
 ]);
 
 const ReplanOutputSchema = z
@@ -57,7 +63,7 @@ const StrategyInputSchema = z
   .strict();
 
 export const PLANNER_PROMPT =
-  "Create short, ordered, executable operational steps using only these tools: list_alerts(status: firing|resolved|all), open_incident(title, service, severity), resolve_incident(id). Return only the steps; do not include private reasoning.";
+  "Create short, ordered, executable operational steps using only these tools: list_alerts(status), list_incidents(status), consultar_runbook(service), check_provider_status(provider), open_incident(title, service, severity), resolve_incident(id, summary). Return only the steps; do not include private reasoning.";
 export const EXECUTOR_PROMPT =
   "Resolve exactly the requested plan step into one available tool call. Use only service IDs, alert data, and incident IDs present in the supplied database snapshot. Never repeat a completed operation unless it is required. Do not invent records or expose private reasoning.";
 export const REPLANNER_PROMPT =
@@ -93,6 +99,7 @@ export interface PlanAndExecuteOptions {
   executor?: Executor;
   replanner?: Replanner;
   modelFactory?: typeof createModel;
+  fetch?: typeof globalThis.fetch;
 }
 
 const State = Annotation.Root({
@@ -126,7 +133,7 @@ export function createPlanAndExecuteStrategy(
       const { prompt, maxIterations } = StrategyInputSchema.parse(input);
       const started = performance.now();
       const maxActions = Math.min(maxIterations, 8);
-      const tools = createOpsTools(store);
+      const tools = createOpsTools(store, { fetch: options.fetch });
       const callCounter = new LogicalModelCallCounter();
       let llCalls = 0;
       const needsModel =
@@ -361,7 +368,7 @@ async function loadDatabaseSnapshot(
   const [services, alerts, incidents] = await Promise.all([
     store.listServices(),
     store.listAlerts("all"),
-    store.listIncidents(),
+    store.listIncidents("all"),
   ]);
   return { services, alerts, incidents };
 }
@@ -388,5 +395,11 @@ async function invokeTool(
       return tools.open_incident.invoke(action.args);
     case "resolve_incident":
       return tools.resolve_incident.invoke(action.args);
+    case "list_incidents":
+      return tools.list_incidents.invoke(action.args);
+    case "consultar_runbook":
+      return tools.consultar_runbook.invoke(action.args);
+    case "check_provider_status":
+      return tools.check_provider_status.invoke(action.args);
   }
 }

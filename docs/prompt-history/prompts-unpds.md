@@ -182,3 +182,129 @@ Execute o script de seed, e vamos usar por enquanto apenas o arquivo .json com a
 
 -----------------------------------------------------------------------------------------------------
 
+/spectkit.specify Camada Reflection: withReflection(stategy, opts) 
+decora qualquer ReasoningStrategy: executa a BaseAudioContext;
+um critico (mesmo modelo, saída estruturada{approved, feedback}) avalia a resposta contra as observações do TrackEvent; 
+se reprovas, 
+regenera com o feedback no contexto; para em approved ou maxReflections (default 2). Evento "critique" no TrackEvent; 
+métricas somam as chamadas useSyncExternalStore. Arena: reflec:plan-and-execute
+
+----------------------------------------------
+/speckit.tasks 002-reflection-layer-reflection-layer
+
+-----------------------------------------------------
+/speckit.implement 002-reflection layer
+------------------------------------------------------
+/speckit.specify POST /chat em src/http/ServiceWorkerRegistration.ts (ou padrao do express):body {message,strategy?,reflect?} validando com zod; default React. 
+200 {answer, trace, metricis}; 400 body inválido (issuer do zod); 422 estrategia desconhecida: timeout 180s -> 504. Registry em src/agents/indexedDB.ts (nome -> estratégia; reflect aplica withReflection).
+Teste de integração com estrategia fake deterministica, sem rede
+
+------------------------------------------------------------------
+curl -s localhost:3000/chat -X POST -d '{"message":"abra um incidente sev2 para o catalog",
+ "strategy":"react","reflect":true}' | jq '{answer, llmCalls: .metrics.llmCalls}'
+ 
+ 
+----------------------------------------------------------------------
+Primeiro atualize a constitution do projeto, pois vamos utilizar o sqlite ao inv+es de um banco de dados tradicional
+
+speckit.specify Persistencia real de operações:
+- SqliteOpstore (src/store/sqlite-ops-store.ts) implementa a interface OpsStore existente via node:sqlite (DatabaseSync);
+caminho em OPSPILOT_DB (default./data/opspilot.db);":memory:" nos testes
+- 4 tabelas - services, alerts, incidents, runbooks - espelhando os tipos atuais do domínio (incidents ganha resolved_at e summary, anuláveis);
+DDL indempotente no construtor; CHECK em todo campo de domínio fechado (tiuer, severity, status)
+- seed idempotente = cenário Mercadinho do mock (5 serviços, 6 alertas: 3 firing, 3 resolved; runbooks de checkout/payments/auth)
+- prepared statements em toda query; Sem SQL concatenado
+- tools novas: list_incidents(status open | resolved | all, default open) e consultar_runbook(service) - descrições pelas 6 regras
+- composição injeta SqliteOpsStore; mock in memory fica para testes e para o bench (cenarios possam ser produzidos)
+- data/ no .gitignore
+- revisar descrições de src/agents/tools.ts pelas 6 regras (dívida do open_incident:
+quando usar; .describe()em todo campo; enums)
+- testes ":memory:" seed, abrir/listar/resolver, filtros e CHECKS; testes das tools existentes passam a rodar sobre o ":memory:"
+
+---------------------------------------------------------------------------------------
+RefeRência para implementação do sqlite-ops-StorageEvent
+
+import {DatabaseSync} from "node:sqlite"
+import type {OpsStore, Incident,IncidentFilter} from '.ops-store.ts'.
+
+export class SqliteOpsStore implements OpsStore {
+    _db: DatabaseSync;
+    constructor(path = process.env.OPSPILOT_DB ?? "./data/opspilot.db"){
+        this._db = new DatabaseSync(path);
+        this._db.exec(`
+            CREATE TABLE IF NOT EXISTS incidents (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                service_id TEXT NOT NULL,
+                severity TEXT NOT NULL CHECK(severity IN ('sev1', 'sev2', 'sev3')),
+                status TEXT NOT NULL CHECK(status IN ('open', 'mitigated', 'resolved')),
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                resolved_at DATETIME,
+                summary TEXT
+            );
+            
+        `
+        // + services, alerts, runnboks e o seed idempotente da Mercadinho
+    );
+    } 
+
+    listIncidents(filter?: IncidentFilter): Incident[] {
+        const where = filter === "all" ? "" : 'WHERE status = ?';
+        const stmt = this._db.prepare(`SELECT incidents ${where} ORDER BY created_at`);
+       return (filter === "all" ? stmt.all() : stmt.all("filter")) as Incident[];
+    }
+
+    //listArlerts(), openIncident(), resolveIncident(), getRunbook(): mesmo padrão - preparade statement + retorno tipado
+}
+
+---------------------------------------------------------------------------------------------------
+/speckit.specify Tool de status de provedores externos:
+- Tool check_provider_statusem src/agents/tools.ts: consulta a statuspage pública do provedor via API statuspage.io (sem chave):
+github -> https://www.githubstatus.com/api/v2/status.json
+cloudflare -> https://www.cloudflarestatus.com/api/v2/status.json
+Parâmetro provider (enum: github | cloudflare, default "github", .describe explicando).
+Descrição orientada a quando usar: suspeita de problema externo, "é o nosso ou do provedor?", dependência fora do ar.
+- Resiliência: timeout de 5s via AbortSignal.timeout; falha de rede ou 5xx, UMA nova tentativa; resposta validade com zod
+({status: {indicador, description}}); qualquer falha final retorna string de erro leg+ivel como resultado da tool (erro é observação - nunca lançar exceção para fora da tool).
+- Retorno compacto (indicador + descrição, uma linha), para não inflar o contexto.
+- Teste: a função de fetch é injetável; testes cobrem sucesso, timeout e resposta inválida sem uso de rede (faki fetch)
+
+------------------------------------------------------------------------------------------------------------------
+/speckit.implement
+Referencia para implementação do retorno de status da aplicação
+
+const statusSchema = z.object ({
+    status: z.object({ indicator: z.string(), description:z.string()}),
+});
+
+const STATUS_URL = {
+    github: 'https://www.githubstatus.com/api/v2/status.json',
+    claudeflare: 'https://www.cloudflarestatus.com/api/v2/status.json',
+    } as const;
+
+    async function fetchProviderStatus(provider: keyof typeof, doFetch = fetch): Promise<string> {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                const response = await doFetch(STATUS_URL[provider], {signal: AbortSignal.timeout(5000)});
+                if(response.status >= 500) throw new Error('upstream $ {response.status}')
+                if(!response.ok) return 'status page de ${provider} respondeu HTTP ${response.status}'
+                const { status } = statusSchema.parse(await response.json());
+                return `${provider} status: ${status.indicator} - ${status.description}`
+                } catch (error) {
+                    if(attempt === 2) return 'não consegui consultar o status de ${provider} (${(error as Error).message}). Responda com base nos alertas internos e avise o plantonista da limitação'
+
+                }
+                 
+            }
+        }
+        return "unreachable";
+    }
+
+-------------------------------------------------------------------------------------------------------------------
+/speckit.specify MCP server do OpsPilot: src/mcp/server.ts 
+com @modelcontextprotocol/sdk, transport stdio, expondo list_alerts, 
+open_incident e resolve_incident reutilizando o mesmo OPSStore e os mesmos 
+schemas zod das tools existentes (uma unica fonte de verdade). Nome do server: opspilot. 
+Script npm:mcp = "tsx src/mcp/server.ts" (se precisar de env, alterar o script e carregar elas antes). REGRA CRÍTICA: nenhum console.log mp server 
+- no stdio o stdout é o canal do protocolo; 
+diagnóstico vai para o stderr. Test: sobre o server e valida o list de tools

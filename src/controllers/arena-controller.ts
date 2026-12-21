@@ -6,10 +6,14 @@ import type {
   StrategyName,
   StrategyResult,
 } from "../agents/strategy.js";
-import { StrategyNameSchema } from "../agents/strategy.js";
-import { JsonOperationsStore } from "../store/json-store.js";
+import {
+  BaseStrategyNameSchema,
+  StrategyNameSchema,
+} from "../agents/strategy.js";
+import { SqliteOpsStore } from "../store/sqlite-ops-store.js";
 import type { OperationsStore } from "../store/operations-store.js";
 import { formatTrace } from "../views/trace.js";
+import { withReflection } from "../agents/reflection.js";
 
 const ArenaOptionsSchema = z
   .object({
@@ -39,11 +43,18 @@ export interface ArenaDependencies {
 }
 
 const defaultDependencies: ArenaDependencies = {
-  createStore: () => JsonOperationsStore.open(),
-  createStrategy: (name, store) =>
-    name === "react"
+  createStore: () => SqliteOpsStore.open(),
+  createStrategy: (name, store) => {
+    if (name === "reflect:react") {
+      return withReflection(createReactStrategy({ store }));
+    }
+    if (name === "reflect:plan-and-execute") {
+      return withReflection(createPlanAndExecuteStrategy({ store }));
+    }
+    return name === "react"
       ? createReactStrategy({ store })
-      : createPlanAndExecuteStrategy({ store }),
+      : createPlanAndExecuteStrategy({ store });
+  },
 };
 
 export function parseArenaArgs(args: readonly string[]): ArenaOptions {
@@ -79,7 +90,7 @@ export function parseArenaArgs(args: readonly string[]): ArenaOptions {
 
   const strategies =
     strategiesValue === undefined
-      ? [...StrategyNameSchema]
+      ? [...BaseStrategyNameSchema]
       : strategiesValue.split(",").map((name) => {
           const parsed = z.enum(StrategyNameSchema).safeParse(name.trim());
           if (!parsed.success) {

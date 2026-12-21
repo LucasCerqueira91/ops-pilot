@@ -7,6 +7,7 @@ import {
   ServiceSchema,
   type Alert,
   type Incident,
+  type Runbook,
   type Service,
 } from "../models/domain.js";
 
@@ -54,6 +55,7 @@ const JsonDatabaseSchema = z
           status: z.enum(["open", "resolved"]),
           createdAt: z.coerce.date(),
           resolvedAt: z.coerce.date().nullable(),
+          summary: z.string().nullable().optional().default(null),
         })
         .strict(),
     ),
@@ -73,7 +75,7 @@ export function parseOperationsDataJson(value: unknown): OperationsData {
   );
   const alerts = parsed.alerts.map((alert) => AlertSchema.parse(alert));
   const incidents = parsed.incidents.map((incident) =>
-    IncidentSchema.parse(incident),
+    IncidentSchema.parse({ ...incident, summary: incident.summary ?? null }),
   );
   const serviceIds = new Set(services.map((service) => service.id));
   assertUniqueIds("service", services);
@@ -116,4 +118,33 @@ export function createSeedData(): { services: Service[]; alerts: Alert[] } {
       resolvedAt: alert.resolvedAt ? new Date(alert.resolvedAt) : null,
     })),
   };
+}
+
+export function createSeedRunbooks(): Runbook[] {
+  return [
+    {
+      id: "checkout-payment-api",
+      serviceId: "payment-api",
+      title: "Checkout recovery",
+      body: "Check payment-api health, inspect checkout errors, verify dependencies, and roll back the latest release if error rates remain elevated.",
+      version: "1",
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    },
+    {
+      id: "payments-payment-api",
+      serviceId: "payment-api",
+      title: "Payments recovery",
+      body: "Check payment provider connectivity, inspect retry saturation, and verify idempotency before replaying transactions.",
+      version: "1",
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    },
+    {
+      id: "auth-auth-service",
+      serviceId: "auth-service",
+      title: "Authentication recovery",
+      body: "Check identity-provider connectivity, token validation configuration, and authentication error rates.",
+      version: "1",
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    },
+  ].map((runbook) => ({ ...runbook, updatedAt: new Date(runbook.updatedAt) }));
 }

@@ -21,6 +21,7 @@ export function defineIncidentModel(sequelize: Sequelize): ModelStatic<Model> {
       },
       createdAt: { type: DataTypes.DATE, allowNull: false },
       resolvedAt: { type: DataTypes.DATE, allowNull: true },
+      summary: { type: DataTypes.TEXT, allowNull: true },
     },
     { tableName: "incidents", timestamps: false },
   );

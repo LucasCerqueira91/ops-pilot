@@ -3,7 +3,8 @@
 ## Prerequisites
 
 - Node.js 22 LTS and npm dependencies installed.
-- For unit tests and the local JSON seed: no network or database is required.
+- For unit tests: no network or external database is required. Operational data
+  is stored in local SQLite via `node:sqlite`.
 - For a live arena run: `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` supplied
   through the process environment or the local `.env` file. The currently
   verified free NVIDIA model ID is `nvidia/nemotron-3.5-super-vl:free`.
@@ -12,10 +13,10 @@ Do not print secrets or commit `.env`. The `arena` npm script loads `.env`
 using Node.js's built-in env-file support; populate it locally or use an
 approved secret manager.
 
-The project exposes the local JSON database initializer as `npm run seed`.
-It creates the database from the committed fixture when missing, validates an
-existing database, and never overwrites existing incidents or operational
-changes.
+The active server and Arena use SQLite at `OPSPILOT_DB` or
+`./data/opspilot.db`. The `data/` directory is ignored by Git. The legacy JSON
+adapter remains available for compatibility but is not used by the active
+composition.
 
 ## Offline validation
 
@@ -31,15 +32,16 @@ network requests.
 
 ## Seed validation
 
-Run the local initializer:
+Initialize or verify the local SQLite database:
 
 ```sh
 npm run seed
 ```
 
 Expected: the seed reports five services and six alerts (three firing, three
-resolved) on first initialization. Repeated runs validate and preserve
-existing records rather than resetting them.
+resolved). Repeated runs preserve operational records and do not duplicate
+fixtures. Set `OPSPILOT_DB` to choose another file; tests use isolated
+`:memory:` stores.
 
 ## Live strategy comparison
 
@@ -66,8 +68,9 @@ Plan-and-Execute remains available and executes at most eight tool steps total.
 
 ## Validation status
 
-The latest `npm run seed` validated the JSON database (5 services, 6 alerts,
-3 incidents) and reported that existing data was preserved. The command
+The previously recorded JSON-backed live validation is historical. The current
+SQLite store is covered by `:memory:` tests, file-reopen persistence tests,
+seed idempotency tests and `npm run typecheck`. The command
 `npm run arena -- "quantos alertas críticos estão disparando" --strategies react`
 loaded the local configuration and returned:
 

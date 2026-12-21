@@ -69,16 +69,20 @@ export class JsonOperationsStore implements OperationsStore {
     return this.store.listAlerts(status);
   }
 
-  listIncidents(): Promise<Incident[]> {
-    return this.store.listIncidents();
+  listIncidents(status?: import("../models/domain.js").IncidentFilter): Promise<Incident[]> {
+    return this.store.listIncidents(status);
+  }
+
+  getRunbook(serviceId: string) {
+    return this.store.getRunbook(serviceId);
   }
 
   createIncident(input: CreateIncident): Promise<Incident> {
     return this.store.createIncident(input);
   }
 
-  resolveIncident(id: string): Promise<Incident> {
-    return this.store.resolveIncident(id);
+  resolveIncident(id: string, summary?: string): Promise<Incident> {
+    return this.store.resolveIncident(id, summary);
   }
 
   upsertService(service: Service): Promise<void> {

@@ -19,6 +19,10 @@ function formatEvent(event: TraceEvent): string {
     case "plan":
       return `Plano: ${JSON.stringify(sanitizeTraceValue(event.steps))}`;
     case "critique":
+      if (event.approved !== undefined) {
+        const status = event.approved ? "Aprovada" : "Reprovada";
+        return `Crítica ${status}: ${sanitizeTraceText(event.feedback ?? event.summary)}`;
+      }
       return `Crítica: ${sanitizeTraceText(event.summary)}`;
     case "answer":
       return `Resposta: ${sanitizeTraceText(event.content)}`;

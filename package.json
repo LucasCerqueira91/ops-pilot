@@ -3,8 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
-    "dev": "tsx src/index.ts",
+    "dev": "node --env-file-if-exists=.env --import tsx src/index.ts",
     "arena": "node --env-file-if-exists=.env --import tsx src/arena.ts",
     "bench": "tsx src/bench.ts",
     "seed": "tsx src/store/seed.ts",

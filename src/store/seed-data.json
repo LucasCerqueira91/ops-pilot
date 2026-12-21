@@ -109,6 +109,24 @@
       "status": "open",
       "createdAt": "2026-11-13T21:11:55.432Z",
       "resolvedAt": null
+    },
+    {
+      "id": "5fa9f214-d55f-4d53-86c5-4aa68ee75f38",
+      "title": "Incidente sev2 para catalog",
+      "serviceId": "catalog",
+      "severity": "high",
+      "status": "open",
+      "createdAt": "2026-12-08T04:06:45.964Z",
+      "resolvedAt": null
+    },
+    {
+      "id": "7f1e4581-f9bd-40ec-a234-663d9171fc40",
+      "title": "Incidente sev2 para catalog",
+      "serviceId": "catalog",
+      "severity": "high",
+      "status": "open",
+      "createdAt": "2026-12-08T04:11:45.554Z",
+      "resolvedAt": null
     }
   ]
 }

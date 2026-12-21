@@ -9,6 +9,20 @@ test("memory store loads the seed data and filters alerts", async () => {
   assert.equal((await store.listAlerts("resolved")).length, 3);
 });
 
+test("memory stores keep incident state isolated", async () => {
+  const first = new MemoryOperationsStore({
+    createId: () => "00000000-0000-4000-8000-000000000023",
+  });
+  const second = new MemoryOperationsStore();
+  await first.createIncident({
+    title: "Private incident",
+    serviceId: "payment-api",
+    severity: "medium",
+  });
+  assert.equal((await first.listIncidents("all")).length, 1);
+  assert.equal((await second.listIncidents("all")).length, 0);
+});
+
 test("memory store persists incident changes through its callback", async () => {
   const persistedStatuses: Array<string | undefined> = [];
   const store = new MemoryOperationsStore({

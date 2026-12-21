@@ -167,3 +167,44 @@ test("keeps the existing plan when the replanner chooses continue", async () => 
   assert.deepEqual(executionPlan, ["First step", "Second step"]);
   assert.equal(result.answer, "No additional work is required.");
 });
+
+test("Plan-and-Execute dispatches provider status offline without changing store data", async () => {
+  const store = new MemoryOperationsStore();
+  const beforeServices = await store.listServices();
+  const beforeAlerts = await store.listAlerts("all");
+  const beforeIncidents = await store.listIncidents("all");
+  let fetchedUrl = "";
+
+  const strategy = createPlanAndExecuteStrategy({
+    store,
+    fetch: async (input) => {
+      fetchedUrl = String(input);
+      return Response.json({
+        status: { indicator: "major", description: "Major service outage" },
+      });
+    },
+    planner: async () => ({ steps: ["Check Cloudflare status"] }),
+    executor: async () => ({
+      tool: "check_provider_status",
+      args: { provider: "cloudflare" },
+    }),
+    replanner: async () => ({
+      decision: "finish",
+      steps: [],
+      answer: "Cloudflare status is degraded.",
+    }),
+  });
+
+  const result = await strategy.run({ prompt: "Check Cloudflare status", maxIterations: 3 });
+
+  assert.equal(fetchedUrl, "https://www.cloudflarestatus.com/api/v2/status.json");
+  assert.deepEqual(await store.listServices(), beforeServices);
+  assert.deepEqual(await store.listAlerts("all"), beforeAlerts);
+  assert.deepEqual(await store.listIncidents("all"), beforeIncidents);
+  assert.equal(result.trace[1]?.type, "action");
+  assert.equal(result.trace[1]?.tool, "check_provider_status");
+  assert.equal(result.trace[2]?.type, "observation");
+  if (result.trace[2]?.type === "observation") {
+    assert.equal(result.trace[2].result, "major: Major service outage");
+  }
+});

@@ -7,11 +7,13 @@ import {
   AlertSchema,
   CreateIncidentSchema,
   IncidentSchema,
+  type IncidentFilter,
   ServiceSchema,
   type Alert,
   type AlertStatus,
   type CreateIncident,
   type Incident,
+  type Runbook,
   type Service,
 } from "../models/domain.js";
 import type { OperationsModels } from "../models/index.js";
@@ -45,9 +47,16 @@ export class SequelizeOperationsStore implements OperationsStore {
     return records.map((record) => AlertSchema.parse(record.get({ plain: true })));
   }
 
-  async listIncidents(): Promise<Incident[]> {
-    const records = await this.models.Incident.findAll();
+  async listIncidents(status: IncidentFilter = "open"): Promise<Incident[]> {
+    const records = await this.models.Incident.findAll({
+      ...(status === "all" ? {} : { where: { status } }),
+    });
     return records.map((record) => IncidentSchema.parse(record.get({ plain: true })));
+  }
+
+  async getRunbook(serviceId: string): Promise<Runbook> {
+    await this.getService(serviceId);
+    throw new NotFoundError(`Runbook for service "${serviceId}" was not found`);
   }
 
   async createIncident(input: CreateIncident): Promise<Incident> {
@@ -66,6 +75,7 @@ export class SequelizeOperationsStore implements OperationsStore {
           status: "open",
           createdAt: new Date(),
           resolvedAt: null,
+          summary: null,
         },
         { transaction },
       );
@@ -73,7 +83,7 @@ export class SequelizeOperationsStore implements OperationsStore {
     });
   }
 
-  async resolveIncident(id: string): Promise<Incident> {
+  async resolveIncident(id: string, summary?: string): Promise<Incident> {
     return this.sequelize.transaction(async (transaction) => {
       const record = await this.models.Incident.findByPk(id, { transaction });
       if (!record) throw new NotFoundError(`Incident "${id}" was not found`);
@@ -82,7 +92,7 @@ export class SequelizeOperationsStore implements OperationsStore {
         throw new InvalidStateError(`Incident "${id}" is already resolved`);
       }
       const updated = await record.update(
-        { status: "resolved", resolvedAt: new Date() },
+        { status: "resolved", resolvedAt: new Date(), summary: summary?.trim() || null },
         { transaction },
       );
       return IncidentSchema.parse(updated.get({ plain: true }));
