@@ -25,6 +25,10 @@ export type PlannedToolStep =
   | {
       tool: "check_provider_status";
       args: { provider: "github" | "cloudflare" };
+    }
+  | {
+      tool: "forget_preference";
+      args: { preference: string };
     };
 
 export type TraceEvent =

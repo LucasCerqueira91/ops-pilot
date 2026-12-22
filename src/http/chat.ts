@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type Response } from "express";
 import { z } from "zod";
+import { MemoryUserIdSchema } from "../models/memory.js";
 import type { StrategyRegistry } from "../agents/registry.js";
 import { UnknownStrategyError } from "../agents/registry.js";
 import {
@@ -16,6 +17,7 @@ export const CHAT_TIMEOUT_MS = DEFAULT_CHAT_TIMEOUT_MS;
 export const ChatRequestSchema = z
   .object({
     message: z.string().trim().min(1),
+    userId: MemoryUserIdSchema,
     strategy: z.string().trim().min(1).default("react"),
     reflect: z.boolean().default(false),
     conversationId: z.string().trim().min(1).optional(),

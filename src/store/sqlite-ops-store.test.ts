@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { SqliteOpsStore } from "./sqlite-ops-store.js";
 import { InvalidStateError, NotFoundError, ValidationError } from "../services/domain-errors.js";
+import type { Memory } from "../models/memory.js";
 
 test("SQLite seeds services, alerts, and runbooks idempotently", async () => {
   const store = new SqliteOpsStore(":memory:");
@@ -174,6 +175,78 @@ test("SQLite rejects unknown and already-resolved incident IDs", async () => {
     );
     await store.resolveIncident(incident.id);
     await assert.rejects(store.resolveIncident(incident.id), InvalidStateError);
+  } finally {
+    store.close();
+  }
+});
+
+test("SQLite persists memory vectors as BLOBs and scopes reads by user", async () => {
+  const store = new SqliteOpsStore(":memory:");
+  const memory: Memory = {
+    id: "00000000-0000-4000-8000-000000000011",
+    userId: "operator-1",
+    fact: "Maintenance happens on Tuesdays",
+    embedding: new Float32Array(384).fill(0.1),
+    createdAt: new Date("2026-12-21T12:00:00.000Z"),
+  };
+  try {
+    await store.insertMemory(memory);
+
+    const stored = await store.listMemories("operator-1");
+    const otherUserRecords = await store.listMemories("operator-2");
+    const blob = store.database.prepare(
+      "SELECT typeof(embedding) AS type FROM memories WHERE id = ?",
+    ).get(memory.id) as { type: string };
+
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0]?.fact, memory.fact);
+    assert.deepEqual(stored[0]?.embedding, memory.embedding);
+    assert.equal(stored[0]?.createdAt.toISOString(), memory.createdAt.toISOString());
+    assert.equal(otherUserRecords.length, 0);
+    assert.equal(blob.type, "blob");
+  } finally {
+    store.close();
+  }
+});
+
+test("SQLite atomically deduplicates same-user memory and deletes by owner", async () => {
+  const store = new SqliteOpsStore(":memory:");
+  const vector = new Float32Array(384);
+  vector[0] = 1;
+  const first: Memory = {
+    id: "00000000-0000-4000-8000-000000000031",
+    userId: "operator-1",
+    fact: "Original fact",
+    embedding: vector,
+    createdAt: new Date("2026-12-21T12:00:00.000Z"),
+  };
+  const duplicate: Memory = {
+    ...first,
+    id: "00000000-0000-4000-8000-000000000032",
+    fact: "Duplicate fact",
+  };
+  const foreign: Memory = {
+    ...duplicate,
+    id: "00000000-0000-4000-8000-000000000033",
+    userId: "operator-2",
+  };
+  try {
+    const results = await Promise.all([
+      store.insertMemoryIfNotDuplicate(first, 0.92),
+      store.insertMemoryIfNotDuplicate(duplicate, 0.92),
+    ]);
+
+    assert.deepEqual(results.sort(), [false, true]);
+    assert.equal(await store.insertMemoryIfNotDuplicate(foreign, 0.92), true);
+    await store.deleteMemory("operator-1", first.id);
+    await store.deleteMemory("operator-1", first.id);
+    await store.deleteMemory(
+      "operator-1",
+      "00000000-0000-4000-8000-000000000034",
+    );
+    await store.deleteMemory("operator-1", foreign.id);
+    assert.equal((await store.listMemories("operator-1")).length, 0);
+    assert.equal((await store.listMemories("operator-2"))[0]?.id, foreign.id);
   } finally {
     store.close();
   }

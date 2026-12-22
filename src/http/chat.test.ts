@@ -40,7 +40,7 @@ test("POST /chat succeeds with defaults and exposes llmCalls compatibility", asy
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "open incident for catalog" }),
+      body: JSON.stringify({ message: "open incident for catalog", userId: "operator-1" }),
     });
     const body = await response.json();
 
@@ -77,7 +77,7 @@ test("POST /chat rejects invalid body with Zod issues", async () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "", reflect: "yes", extra: true }),
+      body: JSON.stringify({ message: "", userId: "operator-1", reflect: "yes", extra: true }),
     });
     const body = await response.json();
 
@@ -105,7 +105,7 @@ test("POST /chat returns 422 for unknown strategy", async () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "test", strategy: "missing" }),
+      body: JSON.stringify({ message: "test", userId: "operator-1", strategy: "missing" }),
     });
     assert.equal(response.status, 422);
   } finally {
@@ -139,7 +139,7 @@ test("POST /chat returns 504 on timeout", async () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "wait" }),
+      body: JSON.stringify({ message: "wait", userId: "operator-1" }),
     });
     const body = await response.json();
 
@@ -187,7 +187,7 @@ test("POST /chat continues a conversation with at most twelve prior messages", a
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "current", conversationId }),
+      body: JSON.stringify({ message: "current", userId: "operator-1", conversationId }),
     });
     const body = await response.json();
 
@@ -225,7 +225,7 @@ test("POST /chat returns 404 for an unknown conversation", async () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "continue", conversationId: "missing" }),
+      body: JSON.stringify({ message: "continue", userId: "operator-1", conversationId: "missing" }),
     });
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error, "CONVERSATION_NOT_FOUND");
@@ -246,10 +246,134 @@ test("POST /chat rejects an invalid conversation identifier", async () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "continue", conversationId: " " }),
+      body: JSON.stringify({ message: "continue", userId: "operator-1", conversationId: " " }),
     });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error, "INVALID_BODY");
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+test("POST /chat rejects a missing or blank userId before strategy execution", async () => {
+  let executions = 0;
+  const { app } = appFor({
+    resolve() {
+      return {
+        name: "react",
+        run: async () => {
+          executions += 1;
+          return {
+            answer: "unused",
+            trace: [],
+            metrics: { llCalls: 1, latencyMs: 1 },
+          };
+        },
+      };
+    },
+  });
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    for (const body of [
+      { message: "missing identity" },
+      { message: "blank identity", userId: " " },
+    ]) {
+      const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error, "INVALID_BODY");
+    }
+    assert.equal(executions, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+test("POST /chat forwards the validated userId to the strategy", async () => {
+  let receivedUserId: string | undefined;
+  const registry: StrategyRegistry = {
+    resolve() {
+      return {
+        name: "react",
+        run: async (input) => {
+          if ("userId" in input && typeof input.userId === "string") {
+            receivedUserId = input.userId;
+          }
+          return {
+            answer: "Remembered context used",
+            trace: [],
+            metrics: { llCalls: 1, latencyMs: 1 },
+          };
+        },
+      };
+    },
+  };
+  const { app } = appFor(registry);
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "Use my context", userId: "operator-42" }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(receivedUserId, "operator-42");
+    const body = await response.json();
+    assert.deepEqual(Object.keys(body).sort(), [
+      "answer",
+      "conversationId",
+      "metrics",
+      "trace",
+    ]);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+test("POST /chat exposes the recalled memory count from the strategy metrics", async () => {
+  const registry: StrategyRegistry = {
+    resolve() {
+      return {
+        name: "react",
+        run: async () => ({
+          answer: "Memory used",
+          trace: [],
+          metrics: { llCalls: 1, latencyMs: 1, recalledMemories: 2 },
+        }),
+      };
+    },
+  };
+  const { app } = appFor(registry);
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "Use my memories", userId: "operator-42" }),
+    });
+
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.metrics.recalledMemories, 2);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => error ? reject(error) : resolve()),

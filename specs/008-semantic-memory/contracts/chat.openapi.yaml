@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: OpsPilot Chat API
+  version: 1.0.0
+  description: Chat contract with required per-user semantic memory context.
+paths:
+  /chat:
+    post:
+      summary: Send a message to the OpsPilot agent
+      description: >
+        userId selects a memory namespace. It is not authentication; callers
+        must be trusted unless a future authenticated identity boundary is added.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - message
+                - userId
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                userId:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: Opaque memory namespace, not an authenticated identity.
+                strategy:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  default: react
+                reflect:
+                  type: boolean
+                  default: false
+                conversationId:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+            example:
+              message: "What maintenance window did I mention?"
+              userId: "operator-42"
+      responses:
+        "200":
+          description: Agent response with conversation and execution metrics.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - conversationId
+                  - answer
+                  - trace
+                  - metrics
+                properties:
+                  conversationId:
+                    type: string
+                  answer:
+                    type: string
+                  trace:
+                    type: array
+                    items:
+                      type: object
+                  metrics:
+                    type: object
+                    required:
+                      - llCalls
+                      - llmCalls
+                      - latencyMs
+                      - historyMessages
+                    properties:
+                      llCalls:
+                        type: integer
+                        minimum: 0
+                      llmCalls:
+                        type: integer
+                        minimum: 0
+                      latencyMs:
+                        type: number
+                        minimum: 0
+                      historyMessages:
+                        type: integer
+                        minimum: 0
+        "400":
+          description: Invalid JSON body or request schema, including missing userId.
+        "404":
+          description: The requested conversation does not exist.
+        "422":
+          description: The requested strategy is unknown.
+        "500":
+          description: The chat operation failed.
+        "502":
+          description: The strategy returned an invalid result.
+        "504":
+          description: The strategy exceeded the configured timeout.

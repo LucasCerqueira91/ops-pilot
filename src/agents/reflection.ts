@@ -123,6 +123,7 @@ export function withReflection(
         metrics: {
           llCalls,
           latencyMs: Math.max(0, performance.now() - started),
+          recalledMemories: base.metrics.recalledMemories,
         },
       };
     },

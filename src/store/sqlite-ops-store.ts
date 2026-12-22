@@ -17,8 +17,19 @@ import {
   type Runbook,
   type Service,
 } from "../models/domain.js";
+import {
+  decodeMemoryVector,
+  encodeMemoryVector,
+  isMemoryDuplicateAtThreshold,
+  memoryDotProduct,
+  MemorySchema,
+  MemoryIdSchema,
+  MemoryUserIdSchema,
+  type Memory,
+} from "../models/memory.js";
 import { InvalidStateError, NotFoundError, ValidationError } from "../services/domain-errors.js";
 import type { OperationsStore } from "./operations-store.js";
+import type { MemoryRepository } from "./memory-repository.js";
 import { createSeedData, createSeedRunbooks } from "./seed-data.js";
 
 const DEFAULT_DB_PATH = "./data/opspilot.db";
@@ -59,8 +70,15 @@ interface SqliteRunbookRow {
   version: string;
   updated_at: string;
 }
+interface SqliteMemoryRow {
+  id: string;
+  user_id: string;
+  fact: string;
+  embedding: Uint8Array;
+  created_at: string;
+}
 
-export class SqliteOpsStore implements OperationsStore {
+export class SqliteOpsStore implements OperationsStore, MemoryRepository {
   readonly database: DatabaseSync;
   private readonly clock: () => Date;
   private readonly createId: () => string;
@@ -76,6 +94,9 @@ export class SqliteOpsStore implements OperationsStore {
     upsertService: StatementSync;
     upsertAlert: StatementSync;
     upsertRunbook: StatementSync;
+    insertMemory: StatementSync;
+    listMemories: StatementSync;
+    deleteMemory: StatementSync;
   };
 
   constructor(path?: string, options: SqliteOpsStoreOptions = {}) {
@@ -121,9 +142,17 @@ export class SqliteOpsStore implements OperationsStore {
         version TEXT NOT NULL CHECK (length(trim(version)) > 0),
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(id)) > 0),
+        user_id TEXT NOT NULL CHECK (length(trim(user_id)) > 0),
+        fact TEXT NOT NULL CHECK (length(trim(fact)) > 0),
+        embedding BLOB NOT NULL CHECK (typeof(embedding) = 'blob' AND length(embedding) = 1536),
+        created_at TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS incidents_status_created_at_idx ON incidents(status, created_at DESC);
       CREATE INDEX IF NOT EXISTS alerts_status_triggered_at_idx ON alerts(status, triggered_at DESC);
       CREATE INDEX IF NOT EXISTS runbooks_service_id_idx ON runbooks(service_id, id);
+      CREATE INDEX IF NOT EXISTS memories_user_id_created_at_idx ON memories(user_id, created_at, id);
     `);
 
     this.statements = {
@@ -138,6 +167,9 @@ export class SqliteOpsStore implements OperationsStore {
       upsertService: this.database.prepare("INSERT INTO services (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, created_at = excluded.created_at"),
       upsertAlert: this.database.prepare("INSERT INTO alerts (id, service_id, title, status, severity, triggered_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET service_id = excluded.service_id, title = excluded.title, status = excluded.status, severity = excluded.severity, triggered_at = excluded.triggered_at, resolved_at = excluded.resolved_at"),
       upsertRunbook: this.database.prepare("INSERT INTO runbooks (id, service_id, title, body, version, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"),
+      insertMemory: this.database.prepare("INSERT INTO memories (id, user_id, fact, embedding, created_at) VALUES (?, ?, ?, ?, ?)"),
+      listMemories: this.database.prepare("SELECT id, user_id, fact, embedding, created_at FROM memories WHERE user_id = ? ORDER BY created_at, id"),
+      deleteMemory: this.database.prepare("DELETE FROM memories WHERE id = ? AND user_id = ?"),
     };
     this.seedSync();
   }
@@ -256,6 +288,77 @@ export class SqliteOpsStore implements OperationsStore {
     }
   }
 
+  async insertMemory(memory: Memory): Promise<void> {
+    const parsed = MemorySchema.parse(memory);
+    try {
+      this.statements.insertMemory.run(
+        parsed.id,
+        parsed.userId,
+        parsed.fact,
+        encodeMemoryVector(parsed.embedding),
+        parsed.createdAt.toISOString(),
+      );
+    } catch (error) {
+      throw translateSqliteError(error);
+    }
+  }
+
+  async insertMemoryIfNotDuplicate(
+    memory: Memory,
+    duplicateThreshold: number,
+  ): Promise<boolean> {
+    const parsed = MemorySchema.parse(memory);
+    if (!Number.isFinite(duplicateThreshold)) {
+      throw new ValidationError("Memory duplicate threshold must be finite");
+    }
+
+    this.database.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = (
+        this.statements.listMemories.all(parsed.userId) as unknown as SqliteMemoryRow[]
+      ).map(memoryFromRow);
+      if (
+        existing.some(
+          (item) =>
+            isMemoryDuplicateAtThreshold(
+              memoryDotProduct(item.embedding, parsed.embedding),
+              duplicateThreshold,
+            ),
+        )
+      ) {
+        this.database.exec("COMMIT;");
+        return false;
+      }
+
+      this.statements.insertMemory.run(
+        parsed.id,
+        parsed.userId,
+        parsed.fact,
+        encodeMemoryVector(parsed.embedding),
+        parsed.createdAt.toISOString(),
+      );
+      this.database.exec("COMMIT;");
+      return true;
+    } catch (error) {
+      this.database.exec("ROLLBACK;");
+      throw translateSqliteError(error);
+    }
+  }
+
+  async listMemories(userId: string): Promise<Memory[]> {
+    const parsedUserId = MemoryUserIdSchema.parse(userId);
+    const rows = this.statements.listMemories.all(
+      parsedUserId,
+    ) as unknown as SqliteMemoryRow[];
+    return rows.map(memoryFromRow);
+  }
+
+  async deleteMemory(userId: string, id: string): Promise<void> {
+    const parsedUserId = MemoryUserIdSchema.parse(userId);
+    const parsedId = MemoryIdSchema.parse(id);
+    this.statements.deleteMemory.run(parsedId, parsedUserId);
+  }
+
   close(): void {
     this.database.close();
   }
@@ -282,4 +385,13 @@ function incidentFromRow(row: SqliteIncidentRow): Incident {
 }
 function runbookFromRow(row: SqliteRunbookRow): Runbook {
   return RunbookSchema.parse({ id: row.id, serviceId: row.service_id, title: row.title, body: row.body, version: row.version, updatedAt: new Date(row.updated_at) });
+}
+function memoryFromRow(row: SqliteMemoryRow): Memory {
+  return MemorySchema.parse({
+    id: row.id,
+    userId: row.user_id,
+    fact: row.fact,
+    embedding: decodeMemoryVector(row.embedding),
+    createdAt: new Date(row.created_at),
+  });
 }

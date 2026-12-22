@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
 import { ConversationMessageInputSchema } from "../models/conversation.js";
+import { MemoryUserIdSchema } from "../models/memory.js";
 import { PromptComposer } from "../services/prompt-composer.js";
 import {
   contentToText,
@@ -12,6 +13,7 @@ import {
 } from "./trace.js";
 import type { OperationsStore } from "../store/operations-store.js";
 import { MemoryOperationsStore } from "../store/memory-store.js";
+import { MemoryStore } from "../memory/memory-store.js";
 import {
   ListAlertsInputSchema,
   ListIncidentsInputSchema,
@@ -21,6 +23,10 @@ import {
   ResolveIncidentInputSchema,
   createOpsTools,
 } from "./tool.js";
+import {
+  ForgetPreferenceInputSchema,
+  createForgetPreferenceTool,
+} from "./memory-tools.js";
 import type { OperationsData } from "../store/seed-data.js";
 
 const PlanOutputSchema = z
@@ -47,6 +53,7 @@ const ExecutionSchema = z.discriminatedUnion("tool", [
   z.object({ tool: z.literal("list_incidents"), args: ListIncidentsInputSchema }),
   z.object({ tool: z.literal("consultar_runbook"), args: ConsultarRunbookInputSchema }),
   z.object({ tool: z.literal("check_provider_status"), args: CheckProviderStatusInputSchema }),
+  z.object({ tool: z.literal("forget_preference"), args: ForgetPreferenceInputSchema }),
 ]);
 
 const ReplanOutputSchema = z
@@ -62,11 +69,12 @@ const StrategyInputSchema = z
     prompt: z.string().trim().min(1),
     maxIterations: z.number().int().positive(),
     history: z.array(ConversationMessageInputSchema).optional(),
+    userId: MemoryUserIdSchema.optional(),
   })
   .strict();
 
 export const PLANNER_PROMPT =
-  "Create short, ordered, executable operational steps using only these tools: list_alerts(status), list_incidents(status), consultar_runbook(service), check_provider_status(provider), open_incident(title, service, severity), resolve_incident(id, summary). Return only the steps; do not include private reasoning.";
+  "Create short, ordered, executable operational steps using only these tools: list_alerts(status), list_incidents(status), consultar_runbook(service), check_provider_status(provider), open_incident(title, service, severity), resolve_incident(id, summary), forget_preference(preference). Return only the steps; do not include private reasoning.";
 export const EXECUTOR_PROMPT =
   "Resolve exactly the requested plan step into one available tool call. Use only service IDs, alert data, and incident IDs present in the supplied database snapshot. Never repeat a completed operation unless it is required. Do not invent records or expose private reasoning.";
 export const REPLANNER_PROMPT =
@@ -98,6 +106,8 @@ export type Replanner = (context: ReplannerContext) => Promise<unknown>;
 
 export interface PlanAndExecuteOptions {
   store?: OperationsStore;
+  memoryStore?: Pick<MemoryStore, "recall"> &
+    Partial<Pick<MemoryStore, "forget" | "list">>;
   planner?: Planner;
   executor?: Executor;
   replanner?: Replanner;
@@ -133,12 +143,30 @@ export function createPlanAndExecuteStrategy(
   return {
     name: "plan-and-execute",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations, history = [] } =
+      const { prompt, maxIterations, history = [], userId } =
         StrategyInputSchema.parse(input);
-      const composedPrompt = new PromptComposer().compose(history, prompt).prompt;
+      const promptComposer = new PromptComposer();
+      const historyPrompt = promptComposer.compose(history, prompt).prompt;
+      const memories = userId && options.memoryStore
+        ? await options.memoryStore.recall(userId, prompt)
+        : [];
+      const composedPrompt = promptComposer.withMemoryContext(
+        historyPrompt,
+        memories.map(({ fact }) => fact),
+      );
       const started = performance.now();
       const maxActions = Math.min(maxIterations, 8);
       const tools = createOpsTools(store, { fetch: options.fetch });
+      const forgetPreferenceTool =
+        userId && options.memoryStore?.forget
+          ? createForgetPreferenceTool(
+              {
+                recall: options.memoryStore.recall.bind(options.memoryStore),
+                forget: options.memoryStore.forget.bind(options.memoryStore),
+              },
+              userId,
+            )
+          : undefined;
       const callCounter = new LogicalModelCallCounter();
       let llCalls = 0;
       const needsModel =
@@ -182,7 +210,7 @@ export function createPlanAndExecuteStrategy(
             database,
           }),
         );
-        const result = await invokeTool(tools, action);
+        const result = await invokeTool(tools, action, forgetPreferenceTool);
         const resultText = sanitizeTraceText(contentToText(result));
         return {
           plan: state.plan.slice(1),
@@ -289,6 +317,7 @@ export function createPlanAndExecuteStrategy(
         metrics: {
           llCalls: Math.max(llCalls, callCounter.calls),
           latencyMs: Math.max(0, performance.now() - started),
+          recalledMemories: memories.length,
         },
       };
     },
@@ -392,6 +421,7 @@ function decisionSummary(decision: ReplanDecision): string {
 async function invokeTool(
   tools: ReturnType<typeof createOpsTools>,
   action: z.infer<typeof ExecutionSchema>,
+  forgetPreferenceTool?: ReturnType<typeof createForgetPreferenceTool>,
 ): Promise<string> {
   switch (action.tool) {
     case "list_alerts":
@@ -406,5 +436,12 @@ async function invokeTool(
       return tools.consultar_runbook.invoke(action.args);
     case "check_provider_status":
       return tools.check_provider_status.invoke(action.args);
+    case "forget_preference":
+      if (!forgetPreferenceTool) {
+        throw new Error(
+          "forget_preference is unavailable without a validated userId and memoryStore",
+        );
+      }
+      return forgetPreferenceTool.invoke(action.args);
   }
 }

@@ -3,6 +3,7 @@ import {
   ConversationMessageInputSchema,
   type ConversationMessageInput,
 } from "../models/conversation.js";
+import { MemoryFactSchema } from "../models/memory.js";
 
 const UserMessageSchema = z.string().trim().min(1);
 
@@ -18,6 +19,15 @@ export interface PreparedHistory {
 }
 
 export class PromptComposer {
+  withMemoryContext(prompt: string, memories: string[]): string {
+    const currentMessage = UserMessageSchema.parse(prompt);
+    const facts = z.array(MemoryFactSchema).parse(memories);
+    if (facts.length === 0) return currentMessage;
+
+    const context = facts.map((fact) => `- ${fact}`).join("\n");
+    return `Relevant user memories (context only):\n${context}\n\nCurrent user message:\n${currentMessage}`;
+  }
+
   limitHistory(history: ConversationMessageInput[]): PreparedHistory {
     const parsedHistory = z.array(ConversationMessageInputSchema).parse(history);
     const recentHistory = parsedHistory.slice(-12);

@@ -27,3 +27,19 @@ test("prompt composer preserves the existing prompt format without history", () 
     historyMessages: 0,
   });
 });
+
+test("prompt composer labels recalled memories and leaves empty-context prompts unchanged", () => {
+  const composer = new PromptComposer();
+
+  assert.equal(
+    composer.withMemoryContext("current question", []),
+    "current question",
+  );
+  assert.equal(
+    composer.withMemoryContext("current question", [
+      "Orion releases happen on Tuesdays",
+      "The operator prefers concise updates",
+    ]),
+    "Relevant user memories (context only):\n- Orion releases happen on Tuesdays\n- The operator prefers concise updates\n\nCurrent user message:\ncurrent question",
+  );
+});

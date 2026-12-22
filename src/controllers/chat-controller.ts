@@ -15,6 +15,7 @@ const ChatResultSchema = z
       .object({
         llCalls: z.number().int().nonnegative(),
         latencyMs: z.number().nonnegative(),
+        recalledMemories: z.number().int().nonnegative().optional(),
       })
       .strict(),
   })
@@ -22,6 +23,7 @@ const ChatResultSchema = z
 
 export interface ChatControllerInput {
   message: string;
+  userId: string;
   strategy: string;
   reflect: boolean;
   conversationId?: string;
@@ -36,6 +38,7 @@ export interface ChatControllerResult {
     llmCalls: number;
     latencyMs: number;
     historyMessages: number;
+    recalledMemories: number;
   };
 }
 
@@ -89,6 +92,7 @@ export class ChatController {
     try {
       const execution = strategy.run({
         prompt: input.message,
+        userId: input.userId,
         maxIterations: 5,
         history: preparedHistory.history,
       });
@@ -122,6 +126,7 @@ export class ChatController {
           llmCalls: validated.metrics.llCalls,
           latencyMs: validated.metrics.latencyMs,
           historyMessages: preparedHistory.historyMessages,
+          recalledMemories: validated.metrics.recalledMemories ?? 0,
         },
       };
     } finally {

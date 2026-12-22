@@ -9,6 +9,7 @@ import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
 import { ConversationMessageInputSchema } from "../models/conversation.js";
+import { MemoryUserIdSchema } from "../models/memory.js";
 import {
   contentToText,
   sanitizeTraceText,
@@ -17,13 +18,17 @@ import {
 } from "./trace.js";
 import type { OperationsStore } from "../store/operations-store.js";
 import { MemoryOperationsStore } from "../store/memory-store.js";
+import { MemoryStore } from "../memory/memory-store.js";
+import { PromptComposer } from "../services/prompt-composer.js";
 import { createOpsTools } from "./tool.js";
+import { createForgetPreferenceTool } from "./memory-tools.js";
 
 const StrategyInputSchema = z
   .object({
     prompt: z.string().trim().min(1),
     maxIterations: z.number().int().positive(),
     history: z.array(ConversationMessageInputSchema).optional(),
+    userId: MemoryUserIdSchema.optional(),
   })
   .strict();
 
@@ -49,6 +54,8 @@ type AgentFactory = (
 
 export interface ReactStrategyOptions {
   store?: OperationsStore;
+  memoryStore?: Pick<MemoryStore, "recall"> &
+    Partial<Pick<MemoryStore, "forget" | "list">>;
   modelFactory?: typeof createModel;
   agentFactory?: AgentFactory;
   fetch?: typeof globalThis.fetch;
@@ -80,10 +87,30 @@ export function createReactStrategy(
   return {
     name: "react",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations, history = [] } =
+      const { prompt, maxIterations, history = [], userId } =
         StrategyInputSchema.parse(input);
+      const memories = userId && options.memoryStore
+        ? await options.memoryStore.recall(userId, prompt)
+        : [];
+      const currentPrompt = new PromptComposer().withMemoryContext(
+        prompt,
+        memories.map(({ fact }) => fact),
+      );
       const started = performance.now();
-      const tools = Object.values(createOpsTools(store, { fetch: options.fetch }));
+      const tools: StructuredToolInterface[] = Object.values(
+        createOpsTools(store, { fetch: options.fetch }),
+      );
+      if (userId && options.memoryStore?.forget) {
+        tools.push(
+          createForgetPreferenceTool(
+            {
+              recall: options.memoryStore.recall.bind(options.memoryStore),
+              forget: options.memoryStore.forget.bind(options.memoryStore),
+            },
+            userId,
+          ),
+        );
+      }
       const model = modelFactory();
       const agent = agentFactory(model, tools);
       const recursionLimit = 2 * maxIterations + 1;
@@ -99,7 +126,7 @@ export function createReactStrategy(
                   ? new HumanMessage(message.content)
                   : new AIMessage(message.content),
               ),
-              new HumanMessage(prompt),
+              new HumanMessage(currentPrompt),
             ],
           },
           {
@@ -142,6 +169,7 @@ export function createReactStrategy(
             callCounter.calls ||
             messages.filter((message) => message instanceof AIMessage).length,
           latencyMs: Math.max(0, performance.now() - started),
+          recalledMemories: memories.length,
         },
       };
     },
@@ -154,7 +182,7 @@ function toTrace(messages: BaseMessage[]): TraceEvent[] {
     if (message instanceof AIMessage) {
       for (const call of message.tool_calls ?? []) {
         const toolName = z
-          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status"])
+          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status", "forget_preference"])
           .parse(call.name);
         trace.push({
           type: "action",
@@ -174,7 +202,7 @@ function toTrace(messages: BaseMessage[]): TraceEvent[] {
       trace.push({
         type: "observation",
         tool: z
-          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status"])
+          .enum(["list_alerts", "open_incident", "resolve_incident", "list_incidents", "consultar_runbook", "check_provider_status", "forget_preference"])
           .parse(message.name),
         result: sanitizeTraceText(contentToText(message.content)),
       });

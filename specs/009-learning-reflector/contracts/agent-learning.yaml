@@ -1,0 +1,48 @@
+version: 1
+contracts:
+  learning_decision:
+    type: structured_model_output
+    fields:
+      hasLearning:
+        type: boolean
+        required: true
+      fact:
+        type: string
+        required: true
+        constraints:
+          when_hasLearning_false: empty
+          when_hasLearning_true: one concise durable fact, non-empty
+          forbidden: credentials, one-off requests, transient state
+    source:
+      message: latest_user_message_only
+      user_id: validated_chat_context
+    failure_behavior:
+      persistence: do_not_write
+      error_logging: safe_category_only
+      user_response: unchanged
+
+  forget_preference:
+    type: agent_tool
+    name: forget_preference
+    available_when: validated_user_id_is_present
+    input:
+      type: object
+      additionalProperties: false
+      required:
+        - preference
+      properties:
+        preference:
+          type: string
+          minLength: 1
+    context:
+      user_id: injected_from_current_chat
+      user_id_is_tool_argument: false
+    behavior:
+      lookup_scope: current_user_only
+      delete_scope: memory_id_and_current_user
+      delete_only_when_candidate_count: 1
+      no_match_or_ambiguous: no_mutation
+      response_values:
+        - removed
+        - not_found
+        - ambiguous

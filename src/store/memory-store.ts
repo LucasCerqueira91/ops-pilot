@@ -14,10 +14,20 @@ import {
   type Service,
 } from "../models/domain.js";
 import {
+  MemorySchema,
+  MemoryUserIdSchema,
+  MemoryIdSchema,
+  isMemoryDuplicateAtThreshold,
+  memoryDotProduct,
+  type Memory,
+} from "../models/memory.js";
+import {
   InvalidStateError,
   NotFoundError,
+  ValidationError,
 } from "../services/domain-errors.js";
 import type { OperationsStore } from "./operations-store.js";
+import type { MemoryRepository } from "./memory-repository.js";
 import {
   createSeedData,
   createSeedRunbooks,
@@ -31,10 +41,11 @@ export interface MemoryStoreOptions {
   persist?: (data: OperationsData) => Promise<void>;
 }
 
-export class MemoryOperationsStore implements OperationsStore {
+export class MemoryOperationsStore implements OperationsStore, MemoryRepository {
   private readonly services = new Map<string, Service>();
   private readonly alerts = new Map<string, Alert>();
   private readonly incidents = new Map<string, Incident>();
+  private readonly memories = new Map<string, Memory>();
   private readonly clock: () => Date;
   private readonly createId: () => string;
   private readonly persist?: (data: OperationsData) => Promise<void>;
@@ -167,6 +178,53 @@ export class MemoryOperationsStore implements OperationsStore {
     for (const alert of alerts) this.alerts.set(alert.id, copyAlert(alert));
   }
 
+  async insertMemory(memory: Memory): Promise<void> {
+    const parsed = MemorySchema.parse(memory);
+    if (this.memories.has(parsed.id)) {
+      throw new ValidationError(`Memory "${parsed.id}" already exists`);
+    }
+    this.memories.set(parsed.id, copyMemory(parsed));
+  }
+
+  async insertMemoryIfNotDuplicate(
+    memory: Memory,
+    duplicateThreshold: number,
+  ): Promise<boolean> {
+    const parsed = MemorySchema.parse(memory);
+    if (
+      [...this.memories.values()].some(
+        (existing) =>
+          existing.userId === parsed.userId &&
+          isMemoryDuplicateAtThreshold(
+            memoryDotProduct(existing.embedding, parsed.embedding),
+            duplicateThreshold,
+          ),
+      )
+    ) {
+      return false;
+    }
+    if (this.memories.has(parsed.id)) {
+      throw new ValidationError(`Memory "${parsed.id}" already exists`);
+    }
+    this.memories.set(parsed.id, copyMemory(parsed));
+    return true;
+  }
+
+  async listMemories(userId: string): Promise<Memory[]> {
+    const parsedUserId = MemoryUserIdSchema.parse(userId);
+    return [...this.memories.values()]
+      .filter((memory) => memory.userId === parsedUserId)
+      .map(copyMemory);
+  }
+
+  async deleteMemory(userId: string, id: string): Promise<void> {
+    const parsedUserId = MemoryUserIdSchema.parse(userId);
+    const parsedId = MemoryIdSchema.parse(id);
+    if (this.memories.get(parsedId)?.userId === parsedUserId) {
+      this.memories.delete(parsedId);
+    }
+  }
+
   private async persistSnapshot(
     changes: Partial<OperationsData>,
   ): Promise<void> {
@@ -207,5 +265,13 @@ function copyIncident(incident: Incident): Incident {
     ...incident,
     createdAt: new Date(incident.createdAt),
     resolvedAt: incident.resolvedAt ? new Date(incident.resolvedAt) : null,
+  };
+}
+
+function copyMemory(memory: Memory): Memory {
+  return {
+    ...memory,
+    embedding: new Float32Array(memory.embedding),
+    createdAt: new Date(memory.createdAt),
   };
 }

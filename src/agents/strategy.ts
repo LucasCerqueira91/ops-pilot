@@ -13,6 +13,7 @@ export interface StrategyInput {
   prompt: string;
   maxIterations: number;
   history?: ConversationMessageInput[];
+  userId?: string;
 }
 
 export interface StrategyResult {
@@ -21,6 +22,7 @@ export interface StrategyResult {
   metrics: {
     llCalls: number;
     latencyMs: number;
+    recalledMemories?: number;
   };
 }
 

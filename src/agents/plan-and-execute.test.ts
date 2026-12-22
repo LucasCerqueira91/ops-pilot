@@ -127,6 +127,89 @@ test("Plan-and-Execute includes structured conversation history in its prompt", 
   assert.equal(result.answer, "No additional operational steps are required.");
 });
 
+test("Plan-and-Execute injects recalled user facts into its composed prompt", async () => {
+  let receivedInput = "";
+  const options = Object.assign(
+    {
+      store: new MemoryOperationsStore(),
+      planner: async ({ input }: { input: string }) => {
+        receivedInput = input;
+        return { steps: [] };
+      },
+      executor: async () => ({ tool: "list_alerts", args: { status: "all" } }),
+      replanner: async () => ({ decision: "finish", steps: [], answer: "Done" }),
+    },
+    {
+      memoryStore: {
+        async recall(userId: string, query: string) {
+          assert.equal(userId, "operator-1");
+          assert.equal(query, "When can I release?");
+          return [{
+            id: "00000000-0000-4000-8000-000000000022",
+            userId,
+            fact: "Orion releases happen on Tuesdays",
+            embedding: new Float32Array(384),
+            createdAt: new Date("2026-12-21T12:00:00.000Z"),
+            score: 0.8,
+          }];
+        },
+      },
+    },
+  );
+  const strategy = createPlanAndExecuteStrategy(options);
+  const input = Object.assign(
+    { prompt: "When can I release?", maxIterations: 1 },
+    { userId: "operator-1" },
+  );
+
+  await strategy.run(input);
+
+  assert.match(receivedInput, /Orion releases happen on Tuesdays/);
+  assert.match(receivedInput, /When can I release\?/);
+});
+
+test("Plan-and-Execute allows forget_preference only with a validated userId", async () => {
+  const vector = new Float32Array(384);
+  vector[0] = 1;
+  const { MemoryStore } = await import("../memory/memory-store.js");
+  const memoryStore = new MemoryStore(
+    new MemoryOperationsStore(),
+    async () => new Float32Array(vector),
+  );
+  await memoryStore.remember("operator-1", "Prefere respostas concisas");
+
+  const strategy = createPlanAndExecuteStrategy({
+    store: new MemoryOperationsStore(),
+    memoryStore,
+    planner: async () => ({ steps: ["Esquecer preferência"] }),
+    executor: async () => ({
+      tool: "forget_preference",
+      args: { preference: "respostas concisas" },
+    }),
+    replanner: async () => ({
+      decision: "finish",
+      steps: [],
+      answer: "Preferência removida.",
+    }),
+  });
+
+  const result = await strategy.run({
+    prompt: "Esqueça minha preferência por respostas concisas",
+    maxIterations: 2,
+    userId: "operator-1",
+  });
+
+  assert.equal(result.answer, "Preferência removida.");
+  assert.deepEqual(await memoryStore.list("operator-1"), []);
+
+  await assert.rejects(
+    strategy.run({
+      prompt: "Esqueça minha preferência por respostas concisas",
+      maxIterations: 2,
+    }),
+  );
+});
+
 test("runs no more than eight steps when replans keep expanding the plan", async () => {
   let executions = 0;
   let replans = 0;

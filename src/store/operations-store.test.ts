@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MemoryOperationsStore } from "./memory-store.js";
 import { createSeedData } from "./seed-data.js";
+import type { Memory } from "../models/memory.js";
 
 test("the fresh store has the documented fixture and filters alerts", async () => {
   const store = new MemoryOperationsStore();
@@ -88,4 +89,22 @@ test("fixture definitions are immutable and can be copied into independent store
   assert.equal(fixture.alerts.length, 6);
   assert.equal((await second.listIncidents()).length, 0);
   assert.equal(incident.id.length > 0, true);
+});
+
+test("in-memory store lists only the requested user's memory records", async () => {
+  const store = new MemoryOperationsStore();
+  const memory: Memory = {
+    id: "00000000-0000-4000-8000-000000000012",
+    userId: "operator-1",
+    fact: "Maintenance happens on Tuesdays",
+    embedding: new Float32Array(384).fill(0.1),
+    createdAt: new Date("2026-12-21T12:00:00.000Z"),
+  };
+
+  await store.insertMemory(memory);
+
+  const stored = await store.listMemories("operator-1");
+  assert.equal(stored.length, 1);
+  assert.equal((await store.listMemories("operator-2")).length, 0);
+  assert.deepEqual(stored[0]?.embedding, memory.embedding);
 });

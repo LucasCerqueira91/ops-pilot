@@ -308,3 +308,111 @@ schemas zod das tools existentes (uma unica fonte de verdade). Nome do server: o
 Script npm:mcp = "tsx src/mcp/server.ts" (se precisar de env, alterar o script e carregar elas antes). REGRA CRÍTICA: nenhum console.log mp server 
 - no stdio o stdout é o canal do protocolo; 
 diagnóstico vai para o stderr. Test: sobre o server e valida o list de tools
+
+-----------------------------------------------------------------------------------------------
+speckit.implement
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
+import {z} from 'zod';
+import {SqliteOpsStore} from '../store/sqlite-ops-store.ts';
+import { version } from 'os';
+import { title } from 'process';
+
+const store = new SqliteOpsStore();
+const server = new McpServer({
+    name: 'opspilot',
+    version: '1.0.0',
+});
+
+server.registerTool("open_incident", {
+    description:" Abre um novo incidente no OpsPilot. Use quando o usuário relatar 
+    um problema em produção ou pedir para registrar/abrir um incidente.",
+    inputSchema:{
+        title: z.string().min(1).describe("Título curto do incidente"),
+        service_id: z.describe("serviço afetado (ex: checkout, payments)"),
+        severity: z.enum(["critical", "high", "medium", "low"]).describe("Severidade do incidente"),
+    },
+},
+async ({title, service, severity}) => ({
+    content: [{type: "text", text: JSON.stringify(store.openIncident({title, service, severity}))}],
+})
+)
+//list_alerts e resolve_incident seguem o mesmo padrão
+
+await server.connect(new StdioServerTransport());
+console.error("opspilot MCP server: pronto (stdio)"); // stderr, nunca stdout
+-----------------------------------------------------------------------------------------------------------
+/speckit.specify Conversa persistente:
+- ConversationStore (append/lastMessages/create) + tabela como no SqliteOpsStore
+- /chat: conversationId opcional, devolvido na resposta 
+- 12 ultimas mensagens no prompt via composição; métrica historyMessages
+- testes ":memory:" + fake
+---------------------------------------------------------------------------------------------------------
+/speckit.implement
+
+referencia do que o agente deve monitAr 
+
+export async function runChat(input: ChatInput){
+    const conversation = input.conversationid ?? convertMessagesToCompletionsMessageParams.create();
+    //buscando as 12 ultimas mensagens do historico de conversa
+    const history = conversation.lastMessages(converasationId, 12);
+
+    conversation.append(conversationId, "user", input.message);
+    const result = await strategy.run({message: input.message, history: history});
+    conversations.append(conversationId, "assistant", result.answer);
+
+    return {conversationId,...result, metrics: {...result.metrics, history.Messages: history.length}};
+    
+}
+-------------------------------------------------------------------------------------------------------
+
+/speckit.specify Memoria semantica: MemoryStore por userid - remenber (dedup > 0.92),
+recall top-3 por produto escalar (min 0.3), forget; tabela memories, embedding all-MiniLM-L6-v2 local em BLOB;
+/chat ganha userId e injeta recall no prompt; teste: recall acha fato sem palavra em comum
+user: @huggingface/transformers com pooling: mean + normaliza: true e lazy singleton
+src/memory/embeddings.ts e src/memory/memory-store.ts.
+As colunas de memories (id, user_id, fact, embedding, created_at)
+
+
+-------------------------------------------------------------------------------------------------------
+
+/speckit.implement
+Referencia para o recall
+
+async function recall(userId:string, query:string, k = 3): Promise<Memory []>{
+const q = await embed(query)
+return this._all(userId).map(mapped.User => ({...mappedUser, score:dot(q,mappedUser.mapped.embedding)})).sort((a,b) => b.score - a.score).slice(0,k).filter(mappedUser.score >0.3) //relevancia minima
+
+}
+
+
+-----------------------------------------------------------------------------------------------------------
+
+/speckit.specify Refletor de aprendizado: após cada resposta, um withStructuredOutput({hasLearning, fact})
+lê a ultima mensagem do usuário e destila fatos duráveis (nunca pedido pontual, nunca segredo) 
+-> memories.remember assincrono; tool forget_preference.
+
+-----------------------------------------------------------------------------------------------------------
+Continue o Spec Kit da feature “Refletor de aprendizado”, sem reiniciar as etapas já concluídas.
+
+Contexto:
+- A spec está em [spec.md](C:/PosGraduacaoUnipds/ops-pilot/ops-pilot/specs/009-learning-reflector/spec.md).
+- O plano e os artefatos estão em [specs/009-learning-reflector/](C:/PosGraduacaoUnipds/ops-pilot/ops-pilot/specs/009-learning-reflector).
+- O ponteiro da feature ativa é [feature.json](C:/PosGraduacaoUnipds/ops-pilot/ops-pilot/.specify/feature.json).
+- A branch Git atual é `master`; `009-learning-reflector` é apenas a branch planejada.
+- A checklist da spec tem 2 itens técnicos desmarcados porque os requisitos foram pedidos explicitamente. Não altere os marcadores; reporte-os e respeite qualquer gate que peça aprovação.
+
+Etapa 1 — `/speckit-tasks`:
+Gere tarefas específicas, ordenadas por dependência e test-first, usando a spec, o plano, o modelo de dados, o contrato e o quickstart. Inclua testes para aprendizado durável, rejeição de pedidos pontuais e segredos, execução assíncrona sem atrasar a resposta, falhas sem logs de conteúdo sensível e `forget_preference` com isolamento por usuário. Valide o formato e informe a contagem de tarefas. Pare para revisão humana antes de implementar.
+
+Etapa 2 — somente após aprovação humana, `/speckit-implement`:
+Execute as tarefas aprovadas e atualize cada uma como concluída. Respeite estas decisões:
+- Avaliar apenas a mensagem mais recente do usuário e usar saída estruturada estrita `{ hasLearning, fact }`.
+- Associar memória somente ao `userId` validado; ignorar saídas inválidas, pedidos pontuais e conteúdo identificável como segredo.
+- Executar aprendizado após a estratégia final — inclusive depois de eventual reflexão — e sem aguardar a extração/gravação para responder. Tratar rejeições explicitamente e nunca registrar mensagens, fatos ou segredos nos logs.
+- Oferecer `forget_preference` como ferramenta do agente, sem `userId` ou ID arbitrário no argumento. Só remover uma correspondência única; em caso de ausência ou ambiguidade, não apagar e pedir esclarecimento.
+- Reutilizar o `MemoryStore` e a persistência existentes; não criar endpoint, tabela, dependência ou fila sem necessidade aprovada.
+- Manter o aprendizado na camada de agente/serviço, sem colocar a política na rota HTTP.
+- Escrever e executar testes antes do código; ao final, executar `npm run test` e `npm run typecheck`.
+
+Preserve todas as alterações já existentes no worktree: não reverta, sobrescreva, faça checkout, stage ou commit de mudanças fora do escopo. Não leia arquivos `.env` e não edite anexos marcados como somente leitura.

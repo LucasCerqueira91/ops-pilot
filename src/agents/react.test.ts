@@ -93,6 +93,130 @@ test("ReAct uses the prebuilt graph, records ordered actions, and counts model c
   assert.doesNotMatch(JSON.stringify(result.trace), /private reasoning/i);
 });
 
+test("ReAct injects memories for the request user into the current message", async () => {
+  let receivedInput: { messages: (HumanMessage | AIMessage)[] } | undefined;
+  const options = Object.assign(
+    {
+      store: new MemoryOperationsStore(),
+      modelFactory: () =>
+        new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+      agentFactory: () => ({
+        async *stream(input: { messages: (HumanMessage | AIMessage)[] }) {
+          receivedInput = input;
+          yield { messages: [...input.messages, new AIMessage("Answer")] };
+        },
+      }),
+    },
+    {
+      memoryStore: {
+        async recall(userId: string, query: string) {
+          assert.equal(userId, "operator-1");
+          assert.equal(query, "When can I release?");
+          return [{
+            id: "00000000-0000-4000-8000-000000000021",
+            userId,
+            fact: "Orion releases happen on Tuesdays",
+            embedding: new Float32Array(384),
+            createdAt: new Date("2026-12-21T12:00:00.000Z"),
+            score: 0.8,
+          }];
+        },
+      },
+    },
+  );
+  const strategy = createReactStrategy(options);
+  const input = Object.assign(
+    { prompt: "When can I release?", maxIterations: 1 },
+    { userId: "operator-1" },
+  );
+
+  await strategy.run(input);
+
+  const currentMessage = receivedInput?.messages.at(-1);
+  assert.ok(currentMessage instanceof HumanMessage);
+  assert.match(String(currentMessage.content), /Orion releases happen on Tuesdays/);
+  assert.match(String(currentMessage.content), /When can I release\?/);
+});
+
+test("ReAct offers forget_preference only when a validated userId is present", async () => {
+  const seenToolNamesWithoutUser: string[] = [];
+  const seenToolNamesWithUser: string[] = [];
+  const vector = new Float32Array(384);
+  vector[0] = 1;
+  const { MemoryStore } = await import("../memory/memory-store.js");
+  const memoryStore = new MemoryStore(
+    new MemoryOperationsStore(),
+    async () => new Float32Array(vector),
+  );
+  await memoryStore.remember("operator-1", "Prefere respostas concisas");
+
+  const strategyWithoutUser = createReactStrategy({
+    store: new MemoryOperationsStore(),
+    memoryStore,
+    modelFactory: () =>
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+    agentFactory: (_model, tools) => {
+      seenToolNamesWithoutUser.push(...tools.map((t) => t.name));
+      return {
+        async *stream(input) {
+          yield { messages: [...input.messages, new AIMessage("Ok")] };
+        },
+      };
+    },
+  });
+  await strategyWithoutUser.run({ prompt: "Olá", maxIterations: 1 });
+  assert.equal(seenToolNamesWithoutUser.includes("forget_preference"), false);
+
+  const strategyWithUser = createReactStrategy({
+    store: new MemoryOperationsStore(),
+    memoryStore,
+    modelFactory: () =>
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+    agentFactory: (_model, tools) => {
+      seenToolNamesWithUser.push(...tools.map((t) => t.name));
+      const forgetTool = tools.find((t) => t.name === "forget_preference");
+      return {
+        async *stream(input) {
+          const toolResult = forgetTool
+            ? await forgetTool.invoke({ preference: "respostas concisas" })
+            : "";
+          yield {
+            messages: [
+              ...input.messages,
+              new AIMessage({
+                content: "",
+                tool_calls: [
+                  {
+                    id: "call-forget",
+                    name: "forget_preference",
+                    args: { preference: "respostas concisas" },
+                  },
+                ],
+              }),
+              new ToolMessage({
+                content: String(toolResult),
+                name: "forget_preference",
+                tool_call_id: "call-forget",
+              }),
+              new AIMessage("Preferência esquecida."),
+            ],
+          };
+        },
+      };
+    },
+  });
+
+  const result = await strategyWithUser.run({
+    prompt: "Esqueça minha preferência por respostas concisas",
+    maxIterations: 2,
+    userId: "operator-1",
+  });
+
+  assert.equal(seenToolNamesWithUser.includes("forget_preference"), true);
+  assert.equal(result.answer, "Preferência esquecida.");
+  assert.deepEqual(await memoryStore.list("operator-1"), []);
+});
+
 test("returns the partial trace when the graph recursion safety limit is reached", async () => {
   const strategy = createReactStrategy({
     modelFactory: () =>
