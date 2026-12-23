@@ -21,6 +21,7 @@ test("formats each trace variant in order with action arguments", () => {
       result: '[{"id":"alert-1"}]',
     },
     { type: "critique", summary: "Nenhuma ação adicional necessária." },
+    { type: "summarize", throughMessageId: 8, summaryTokens: 24 },
     { type: "answer", content: "Há um alerta ativo." },
   ];
 
@@ -32,10 +33,11 @@ test("formats each trace variant in order with action arguments", () => {
   assert.match(formatted, /"status":"firing"/);
   assert.match(formatted, /Observação/);
   assert.match(formatted, /Crítica/);
+  assert.match(formatted, /Resumo atualizado até a mensagem 8/);
   assert.match(formatted, /Resposta: Há um alerta ativo/);
   assert.deepEqual(
     formatted.split("\n").map((line) => line.split(":")[0]),
-    ["Pensamento", "Plano", "Ação", "Observação", "Crítica", "Resposta"],
+    ["Pensamento", "Plano", "Ação", "Observação", "Crítica", "Resumo atualizado até a mensagem 8 (24 tokens estimados).", "Resposta"],
   );
 });
 

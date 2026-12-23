@@ -1,5 +1,14 @@
+import { z } from "zod";
 import type { CreateIncident, Severity } from "../models/domain.js";
 import type { AlertStatus } from "../models/domain.js";
+
+export const SummarizeTraceEventSchema = z
+  .object({
+    type: z.literal("summarize"),
+    throughMessageId: z.number().int().positive(),
+    summaryTokens: z.number().int().nonnegative().max(150),
+  })
+  .strict();
 
 export type PlannedToolStep =
   | {
@@ -37,6 +46,7 @@ export type TraceEvent =
   | { type: "observation"; tool: PlannedToolStep["tool"]; result: string }
   | { type: "plan"; steps: string[] }
   | { type: "critique"; summary: string; approved?: boolean; feedback?: string }
+  | z.infer<typeof SummarizeTraceEventSchema>
   | { type: "answer"; content: string };
 
 export type { CreateIncident };

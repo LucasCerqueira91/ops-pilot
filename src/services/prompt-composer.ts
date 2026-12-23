@@ -19,6 +19,13 @@ export interface PreparedHistory {
 }
 
 export class PromptComposer {
+  withConversationSummary(prompt: string, summary: string | null): string {
+    const currentMessage = UserMessageSchema.parse(prompt);
+    if (summary === null) return currentMessage;
+    const parsedSummary = z.string().trim().min(1).parse(summary);
+    return `Conversation summary:\n${parsedSummary}\n\n${currentMessage}`;
+  }
+
   withMemoryContext(prompt: string, memories: string[]): string {
     const currentMessage = UserMessageSchema.parse(prompt);
     const facts = z.array(MemoryFactSchema).parse(memories);

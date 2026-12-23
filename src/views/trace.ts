@@ -24,6 +24,8 @@ function formatEvent(event: TraceEvent): string {
         return `Crítica ${status}: ${sanitizeTraceText(event.feedback ?? event.summary)}`;
       }
       return `Crítica: ${sanitizeTraceText(event.summary)}`;
+    case "summarize":
+      return `Resumo atualizado até a mensagem ${event.throughMessageId} (${event.summaryTokens} tokens estimados).`;
     case "answer":
       return `Resposta: ${sanitizeTraceText(event.content)}`;
   }

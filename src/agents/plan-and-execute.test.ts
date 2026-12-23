@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { estimateTokens } from "../context/tokens.js";
 import { MemoryOperationsStore } from "../store/memory-store.js";
 import {
   createPlanAndExecuteStrategy,
@@ -79,6 +80,11 @@ test("planner, executor, and replanner follow adjust and finish decisions", asyn
   assert.equal(replanContexts[1]?.database.incidents.length, 1);
   assert.equal(result.answer, "Incident opened after reviewing active alerts.");
   assert.equal(result.metrics.llCalls, 5);
+  assert.equal(result.metrics.promptTokenUsage?.source, "estimated");
+  assert.deepEqual(
+    Object.keys(result.metrics.contextBreakdown ?? {}).sort(),
+    ["currentRequest", "history", "operational", "system"],
+  );
   assert.deepEqual(
     result.trace.map((event) => event.type),
     [
@@ -124,6 +130,52 @@ test("Plan-and-Execute includes structured conversation history in its prompt", 
     receivedInput,
     "Conversation history:\nUser: Earlier question\nAssistant: Earlier answer\n\nCurrent user message:\nCurrent request",
   );
+  assert.equal(result.answer, "No additional operational steps are required.");
+});
+
+test("Plan-and-Execute merges a pruning batch into planner context", async () => {
+  let receivedInput = "";
+  const strategy = createPlanAndExecuteStrategy({
+    store: new MemoryOperationsStore(),
+    summarizer: async ({ previousSummary, messages }) => {
+      assert.equal(previousSummary, "Incidente aberto no checkout.");
+      assert.equal(messages.length, 8);
+      return {
+        summary: "Decisão: acompanhar checkout. Pendente: revisar p99.",
+        summarizedThroughMessageId: 8,
+        summaryTokens: estimateTokens("Decisão: acompanhar checkout. Pendente: revisar p99."),
+      };
+    },
+    planner: async ({ input }) => {
+      receivedInput = input;
+      return { steps: [] };
+    },
+    executor: async () => {
+      throw new Error("Executor should not run for an empty plan");
+    },
+    replanner: async () => {
+      throw new Error("Replanner should not run for an empty plan");
+    },
+  });
+
+  const result = await strategy.run({
+    prompt: "Como seguir?",
+    maxIterations: 2,
+    history: [{ role: "user", content: "Mensagem recente" }],
+    summaryContext: {
+      previousSummary: "Incidente aberto no checkout.",
+      messages: Array.from({ length: 8 }, (_, index) => ({
+        id: index + 1,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `mensagem-${index + 1}`,
+        createdAt: new Date("2026-12-22T12:00:00.000Z"),
+      })),
+    },
+  });
+
+  assert.match(receivedInput, /Decisão: acompanhar checkout/);
+  assert.match(receivedInput, /Mensagem recente/);
+  assert.equal(result.summaryUpdate?.summarizedThroughMessageId, 8);
   assert.equal(result.answer, "No additional operational steps are required.");
 });
 

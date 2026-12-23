@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ChatOpenAI } from "@langchain/openai";
-import { createModel, getModelConfiguration } from "./model.js";
+import { createModel, getModelConfiguration, LogicalModelCallCounter } from "./model.js";
 
 const validEnvironment = {
   OPENROUTER_API_KEY: "test-key-not-for-network-use",
@@ -45,4 +45,19 @@ test("the model factory uses OpenRouter and deterministic temperature", () => {
   assert.ok(model instanceof ChatOpenAI);
   assert.equal(model.model, validEnvironment.OPENROUTER_MODEL);
   assert.equal(model.temperature, 0);
+});
+
+test("logical model call counter captures real prompt usage", () => {
+  const counter = new LogicalModelCallCounter();
+  counter.handleChatModelStart(
+    { lc: 1, type: "not_implemented", id: [] },
+    [],
+    "run-1",
+  );
+  counter.handleLLMEnd({
+    generations: [[{ text: "ok" }]],
+    llmOutput: { usage: { prompt_tokens: 73 } },
+  }, "run-1");
+  assert.equal(counter.calls, 1);
+  assert.equal(counter.promptTokens, 73);
 });

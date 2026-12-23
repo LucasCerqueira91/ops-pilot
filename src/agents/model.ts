@@ -4,6 +4,7 @@ import {
 } from "@langchain/core/callbacks/base";
 import { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
+import { extractRealPromptTokens } from "../context/tokens.js";
 
 const ModelEnvironmentSchema = z
   .object({
@@ -23,6 +24,7 @@ export interface ModelConfiguration {
 export class LogicalModelCallCounter extends BaseCallbackHandler {
   name = "ops-pilot-model-call-counter";
   calls = 0;
+  promptTokens: number | null = null;
 
   override handleChatModelStart(
     ..._args: Parameters<
@@ -30,6 +32,15 @@ export class LogicalModelCallCounter extends BaseCallbackHandler {
     >
   ): void {
     this.calls += 1;
+  }
+
+  override handleLLMEnd(
+    ...args: Parameters<
+      NonNullable<CallbackHandlerMethods["handleLLMEnd"]>
+    >
+  ): void {
+    const extracted = extractRealPromptTokens(args[0]);
+    if (extracted !== null) this.promptTokens = extracted;
   }
 }
 

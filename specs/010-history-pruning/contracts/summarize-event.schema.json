@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "summarize-event.schema.json",
+  "title": "Conversation summary event",
+  "type": "object",
+  "required": ["type", "throughMessageId", "summaryTokens"],
+  "properties": {
+    "type": { "const": "summarize" },
+    "throughMessageId": { "type": "integer", "minimum": 1 },
+    "summaryTokens": { "type": "integer", "minimum": 0, "maximum": 150 }
+  },
+  "additionalProperties": false
+}

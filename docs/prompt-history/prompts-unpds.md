@@ -416,3 +416,31 @@ Execute as tarefas aprovadas e atualize cada uma como concluída. Respeite estas 
 - Escrever e executar testes antes do código; ao final, executar `npm run test` e `npm run typecheck`.
 
 Preserve todas as alterações já existentes no worktree: não reverta, sobrescreva, faça checkout, stage ou commit de mudanças fora do escopo. Não leia arquivos `.env` e não edite anexos marcados como somente leitura.
+
+--------------------------------------------------------------------------------------------------------------
+
+$r=Invoke-RestMethod -Uri "http://localhost:3000/chat" -Method Post -ContentType "application/json" -Body '{"message":"organiza meu plantão gostaria de ver os incidentes abertos status firing em primeiro e os resolved por ultimo","userId":"u-42"}'; [pscustomobject]@{answer=$r.answer; memoriesRecalled=$r.metrics.memoriesRecalled} | ConvertTo-Json -Compress
+
+
+
+
+---------------------------------------------------------------------------------------------------------------
+
+/speckit.specify
+Instrumente a medição de contexto: src/contexrt/tokens.ts 
+com estimateTokens (chars/4) e o usage real do LangChain; métricas do 
+/chat com o promptTokens real e contextBreakdown estimado por fontes; conversa-longa.sh
+imprime o promptTokens por turno. Com testes
+----------------------------------------------------------------------------------------------------------------
+/speckit.specify Sumarização de histórico (prunning): tabela conversation_summaries;
+o que sai das 8 mensagens recentes vira resumo de 150 tokens preservando decisões,
+fatos e pendencias, MESCLADO ao resumo anterior e persistido - refeito s+o quando 8 novas saem da janela,
+nunca a cada request. Resumo entra no contexto; evento "summarize. Com teste fake
+
+-----------------------------------------------------------------------------------------------------------------
+/speckit.implement
+
+const SUMMARIZER_PROMPT = 'Comprima o trecho de conversa a seguir em no máximo 150 tokens, preservando
+obrigatoriamente: decisões tomadas, fatos estabelecidos (nomes, DataTransfer, prazos, preferências),
+incidentes abertos/resolvidos e pendências abertas. Descarte cumprimentos e conversa social.
+Se houver um resumo anterior, incorpore-object. Responda só o requestAnimationFrame, em tópicos telegráficos'

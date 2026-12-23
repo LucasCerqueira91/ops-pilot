@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { estimateTokens } from "../context/tokens.js";
 import { withReflection } from "./reflection.js";
 import type { ReasoningStrategy } from "./strategy.js";
 
@@ -45,6 +46,30 @@ test("withReflection approves without regeneration", async () => {
   assert.equal(result.metrics.llCalls, 4);
   assert.equal(result.trace.at(-1)?.type, "critique");
   assert.ok(result.trace.find((event) => event.type === "critique" && event.approved));
+});
+
+test("withReflection preserves a persisted-summary candidate from the base strategy", async () => {
+  const base = baseStrategy();
+  const runBase = base.run.bind(base);
+  const summaryUpdate = {
+    summary: "Decision",
+    summarizedThroughMessageId: 8,
+    summaryTokens: estimateTokens("Decision"),
+  };
+  base.run = async (input) => ({
+    ...await runBase(input),
+    summaryUpdate,
+  });
+  const strategy = withReflection(base, {
+    critic: async () => ({ approved: true, feedback: "Supported." }),
+  });
+
+  const result = await strategy.run({
+    prompt: "Check checkout",
+    maxIterations: 5,
+  });
+
+  assert.deepEqual(result.summaryUpdate, summaryUpdate);
 });
 
 test("withReflection regenerates with feedback and stops on approval", async () => {

@@ -8,7 +8,10 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
-import { ConversationMessageInputSchema } from "../models/conversation.js";
+import {
+  ConversationMessageInputSchema,
+  ConversationSummaryContextSchema,
+} from "../models/conversation.js";
 import { MemoryUserIdSchema } from "../models/memory.js";
 import {
   contentToText,
@@ -22,6 +25,15 @@ import { MemoryStore } from "../memory/memory-store.js";
 import { PromptComposer } from "../services/prompt-composer.js";
 import { createOpsTools } from "./tool.js";
 import { createForgetPreferenceTool } from "./memory-tools.js";
+import {
+  createConversationSummarizer,
+  runConversationSummarizerSafely,
+  type ConversationSummarizer,
+} from "./conversation-summarizer.js";
+import {
+  estimateContextBreakdown,
+  normalizePromptTokenUsage,
+} from "../context/tokens.js";
 
 const StrategyInputSchema = z
   .object({
@@ -29,6 +41,7 @@ const StrategyInputSchema = z
     maxIterations: z.number().int().positive(),
     history: z.array(ConversationMessageInputSchema).optional(),
     userId: MemoryUserIdSchema.optional(),
+    summaryContext: ConversationSummaryContextSchema.optional(),
   })
   .strict();
 
@@ -58,6 +71,7 @@ export interface ReactStrategyOptions {
     Partial<Pick<MemoryStore, "forget" | "list">>;
   modelFactory?: typeof createModel;
   agentFactory?: AgentFactory;
+  summarizer?: ConversationSummarizer;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -83,20 +97,34 @@ export function createReactStrategy(
   const store = options.store ?? new MemoryOperationsStore();
   const modelFactory = options.modelFactory ?? createModel;
   const agentFactory = options.agentFactory ?? defaultAgentFactory;
+  const summarizer = options.summarizer ?? createConversationSummarizer();
 
   return {
     name: "react",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations, history = [], userId } =
+      const {
+        prompt,
+        maxIterations,
+        history = [],
+        userId,
+        summaryContext,
+      } =
         StrategyInputSchema.parse(input);
+      const started = performance.now();
+      const summaryUpdate =
+        summaryContext?.messages.length === 8
+          ? await runConversationSummarizerSafely(summarizer, summaryContext)
+          : null;
+      const conversationSummary =
+        summaryUpdate?.summary ?? summaryContext?.previousSummary ?? null;
       const memories = userId && options.memoryStore
         ? await options.memoryStore.recall(userId, prompt)
         : [];
-      const currentPrompt = new PromptComposer().withMemoryContext(
-        prompt,
+      const promptComposer = new PromptComposer();
+      const currentPrompt = promptComposer.withMemoryContext(
+        promptComposer.withConversationSummary(prompt, conversationSummary),
         memories.map(({ fact }) => fact),
       );
-      const started = performance.now();
       const tools: StructuredToolInterface[] = Object.values(
         createOpsTools(store, { fetch: options.fetch }),
       );
@@ -164,12 +192,32 @@ export function createReactStrategy(
       return {
         answer,
         trace,
+        ...(summaryUpdate ? { summaryUpdate } : {}),
         metrics: {
           llCalls:
             callCounter.calls ||
             messages.filter((message) => message instanceof AIMessage).length,
           latencyMs: Math.max(0, performance.now() - started),
           recalledMemories: memories.length,
+          promptTokenUsage: normalizePromptTokenUsage(
+            callCounter.promptTokens,
+            [
+              "You are OpsPilot",
+              history.map(({ content }) => content).join("\n"),
+              conversationSummary ?? "",
+              currentPrompt,
+              memories.map(({ fact }) => fact).join("\n"),
+            ].join("\n"),
+          ),
+          contextBreakdown: estimateContextBreakdown({
+            system: "You are OpsPilot",
+            history: [
+              conversationSummary ?? "",
+              history.map(({ content }) => content).join("\n"),
+            ].filter(Boolean).join("\n"),
+            currentRequest: prompt,
+            operational: memories.map(({ fact }) => fact).join("\n"),
+          }),
         },
       };
     },

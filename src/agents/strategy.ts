@@ -1,5 +1,10 @@
 import type { TraceEvent } from "./trace.js";
-import type { ConversationMessageInput } from "../models/conversation.js";
+import type {
+  ConversationMessageInput,
+  ConversationSummaryContext,
+  SummaryUpdateCandidate,
+} from "../models/conversation.js";
+import type { ContextBreakdown, PromptTokenUsage } from "../context/tokens.js";
 
 export const BaseStrategyNameSchema = ["react", "plan-and-execute"] as const;
 export const StrategyNameSchema = [
@@ -14,15 +19,19 @@ export interface StrategyInput {
   maxIterations: number;
   history?: ConversationMessageInput[];
   userId?: string;
+  summaryContext?: ConversationSummaryContext;
 }
 
 export interface StrategyResult {
   answer: string;
   trace: TraceEvent[];
+  summaryUpdate?: SummaryUpdateCandidate;
   metrics: {
     llCalls: number;
     latencyMs: number;
     recalledMemories?: number;
+    promptTokenUsage?: PromptTokenUsage;
+    contextBreakdown?: ContextBreakdown;
   };
 }
 

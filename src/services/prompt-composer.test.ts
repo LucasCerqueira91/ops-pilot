@@ -43,3 +43,15 @@ test("prompt composer labels recalled memories and leaves empty-context prompts 
     "Relevant user memories (context only):\n- Orion releases happen on Tuesdays\n- The operator prefers concise updates\n\nCurrent user message:\ncurrent question",
   );
 });
+
+test("prompt composer adds a persisted conversation summary before the current request", () => {
+  const composer = new PromptComposer();
+  assert.equal(
+    composer.withConversationSummary("Current question", "Decision: monitor checkout."),
+    "Conversation summary:\nDecision: monitor checkout.\n\nCurrent question",
+  );
+  assert.equal(
+    composer.withConversationSummary("Current question", null),
+    "Current question",
+  );
+});

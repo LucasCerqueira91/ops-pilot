@@ -120,10 +120,13 @@ export function withReflection(
       return {
         answer,
         trace: base.trace,
+        ...(base.summaryUpdate ? { summaryUpdate: base.summaryUpdate } : {}),
         metrics: {
           llCalls,
           latencyMs: Math.max(0, performance.now() - started),
           recalledMemories: base.metrics.recalledMemories,
+          promptTokenUsage: base.metrics.promptTokenUsage,
+          contextBreakdown: base.metrics.contextBreakdown,
         },
       };
     },

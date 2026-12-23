@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chat-metrics.schema.json",
+  "title": "Chat metrics",
+  "type": "object",
+  "required": [
+    "llCalls",
+    "llmCalls",
+    "latencyMs",
+    "historyMessages",
+    "recalledMemories",
+    "promptTokens",
+    "promptTokenUsage",
+    "contextBreakdown"
+  ],
+  "properties": {
+    "llCalls": { "type": "integer", "minimum": 0 },
+    "llmCalls": { "type": "integer", "minimum": 0 },
+    "latencyMs": { "type": "number", "minimum": 0 },
+    "historyMessages": { "type": "integer", "minimum": 0 },
+    "recalledMemories": { "type": "integer", "minimum": 0 },
+    "promptTokens": { "type": "integer", "minimum": 0 },
+    "promptTokenUsage": {
+      "type": "object",
+      "required": ["value", "source"],
+      "properties": {
+        "value": { "type": "integer", "minimum": 0 },
+        "source": { "enum": ["real", "estimated"] }
+      },
+      "additionalProperties": false
+    },
+    "contextBreakdown": {
+      "type": "object",
+      "required": ["system", "history", "currentRequest", "operational"],
+      "properties": {
+        "system": { "type": "integer", "minimum": 0 },
+        "history": { "type": "integer", "minimum": 0 },
+        "currentRequest": { "type": "integer", "minimum": 0 },
+        "operational": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

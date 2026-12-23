@@ -5,6 +5,7 @@ import { createChatApp } from "./chat.js";
 import type { StrategyRegistry } from "../agents/registry.js";
 import { ConversationService } from "../services/conversation-service.js";
 import { FakeConversationStore } from "../store/fake-conversation-store.js";
+import { estimateTokens } from "../context/tokens.js";
 
 function registryFor(answer: string, llCalls = 2): StrategyRegistry {
   return {
@@ -29,6 +30,79 @@ function appFor(registry: StrategyRegistry, timeoutMs?: number) {
     conversations,
   };
 }
+
+test("POST /chat exposes real prompt usage and estimated context breakdown", async () => {
+  const registry: StrategyRegistry = {
+    resolve() {
+      return {
+        name: "react",
+        run: async () => ({
+          answer: "Incident opened",
+          trace: [],
+          metrics: {
+            llCalls: 2,
+            latencyMs: 5,
+            promptTokenUsage: { value: 91, source: "real" },
+          },
+        }),
+      };
+    },
+  };
+  const { app } = appFor(registry);
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "open incident", userId: "operator-1" }),
+    });
+
+    test("POST /chat exposes an estimated prompt fallback when real usage is unavailable", async () => {
+      const { app } = appFor(registryFor("Estimated answer"));
+      const server = app.listen(0);
+      await new Promise<void>((resolve) => server.once("listening", resolve));
+      const address = server.address() as AddressInfo;
+
+      try {
+        const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: "abcd", userId: "operator-1" }),
+        });
+        const body = await response.json();
+
+        assert.equal(response.status, 200);
+        assert.equal(body.metrics.promptTokenUsage.source, "estimated");
+        assert.equal(body.metrics.promptTokens, body.metrics.promptTokenUsage.value);
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => error ? reject(error) : resolve()),
+        );
+      }
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(body.metrics.promptTokens, 91);
+    assert.deepEqual(body.metrics.promptTokenUsage, {
+      value: 91,
+      source: "real",
+    });
+    assert.deepEqual(Object.keys(body.metrics.contextBreakdown).sort(), [
+      "currentRequest",
+      "history",
+      "operational",
+      "system",
+    ]);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
 
 test("POST /chat succeeds with defaults and exposes llmCalls compatibility", async () => {
   const { app, conversations } = appFor(registryFor("Incident opened", 3));
@@ -152,7 +226,7 @@ test("POST /chat returns 504 on timeout", async () => {
   }
 });
 
-test("POST /chat continues a conversation with at most twelve prior messages", async () => {
+test("POST /chat continues a conversation with the latest eight prior messages", async () => {
   let receivedPrompt = "";
   let receivedHistory: { role: string; content: string }[] = [];
   const registry: StrategyRegistry = {
@@ -193,11 +267,11 @@ test("POST /chat continues a conversation with at most twelve prior messages", a
 
     assert.equal(response.status, 200);
     assert.equal(body.conversationId, conversationId);
-    assert.equal(body.metrics.historyMessages, 12);
+    assert.equal(body.metrics.historyMessages, 8);
     assert.equal(receivedPrompt, "current");
-    assert.equal(receivedHistory.length, 12);
-    assert.equal(receivedHistory[0]?.content, "prior-3");
-    assert.equal(receivedHistory[11]?.content, "prior-14");
+    assert.equal(receivedHistory.length, 8);
+    assert.equal(receivedHistory[0]?.content, "prior-7");
+    assert.equal(receivedHistory[7]?.content, "prior-14");
     assert.deepEqual(
       (await conversations.getLastMessages(conversationId, 2)).map((message) => [
         message.role,
@@ -207,6 +281,138 @@ test("POST /chat continues a conversation with at most twelve prior messages", a
         ["user", "current"],
         ["assistant", "Continued"],
       ],
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+test("POST /chat emits summarize only after a summary update is persisted", async () => {
+  let receivedEligibleCount = 0;
+  let receivedHistory: { role: string; content: string }[] = [];
+  const registry: StrategyRegistry = {
+    resolve() {
+      return {
+        name: "react",
+        run: async ({ summaryContext, history = [] }) => {
+          receivedEligibleCount = summaryContext?.messages.length ?? 0;
+          receivedHistory = history;
+          const summary = "Decisão: observar checkout. Pendente: revisar p99.";
+          return {
+            answer: "Vamos revisar o p99.",
+            trace: [{ type: "answer", content: "Vamos revisar o p99." }],
+            summaryUpdate: {
+              summary,
+              summarizedThroughMessageId: 8,
+              summaryTokens: estimateTokens(summary),
+            },
+            metrics: { llCalls: 1, latencyMs: 1 },
+          };
+        },
+      };
+    },
+  };
+  const { app, conversations } = appFor(registry);
+  const conversationId = await conversations.createNewConversation();
+  for (let index = 1; index <= 16; index += 1) {
+    await conversations.appendMessage(conversationId, {
+      role: index % 2 === 1 ? "user" : "assistant",
+      content: `prior-${index}`,
+    });
+  }
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        message: "status?",
+        userId: "operator-1",
+        conversationId,
+      }),
+    });
+    const body = await response.json();
+    const summaryEvent = body.trace.find(
+      (event: { type?: string }) => event.type === "summarize",
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(body.answer, "Vamos revisar o p99.");
+    assert.equal(receivedEligibleCount, 8);
+    assert.equal(receivedHistory.length, 8);
+    assert.equal(receivedHistory[0]?.content, "prior-9");
+    assert.equal(receivedHistory[7]?.content, "prior-16");
+    assert.deepEqual(summaryEvent, {
+      type: "summarize",
+      throughMessageId: 8,
+      summaryTokens: estimateTokens(
+        "Decisão: observar checkout. Pendente: revisar p99.",
+      ),
+    });
+    assert.equal(
+      (await conversations.preparePruningContext(conversationId)).summary?.summary,
+      "Decisão: observar checkout. Pendente: revisar p99.",
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+test("POST /chat does not emit or persist summarize when summarization fails", async () => {
+  let receivedEligibleCount = 0;
+  const registry: StrategyRegistry = {
+    resolve() {
+      return {
+        name: "react",
+        run: async ({ summaryContext }) => {
+          receivedEligibleCount = summaryContext?.messages.length ?? 0;
+          return {
+            answer: "Chat segue sem resumo novo.",
+            trace: [{ type: "answer", content: "Chat segue sem resumo novo." }],
+            metrics: { llCalls: 1, latencyMs: 1 },
+          };
+        },
+      };
+    },
+  };
+  const { app, conversations } = appFor(registry);
+  const conversationId = await conversations.createNewConversation();
+  for (let index = 1; index <= 16; index += 1) {
+    await conversations.appendMessage(conversationId, {
+      role: index % 2 === 1 ? "user" : "assistant",
+      content: `prior-${index}`,
+    });
+  }
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        message: "status?",
+        userId: "operator-1",
+        conversationId,
+      }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(receivedEligibleCount, 8);
+    assert.equal(body.answer, "Chat segue sem resumo novo.");
+    assert.equal(body.trace.some((event: { type?: string }) => event.type === "summarize"), false);
+    assert.equal(
+      (await conversations.preparePruningContext(conversationId)).summary,
+      null,
     );
   } finally {
     await new Promise<void>((resolve, reject) =>

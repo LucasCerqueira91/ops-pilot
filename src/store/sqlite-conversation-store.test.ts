@@ -66,6 +66,11 @@ test("SQLite conversation store persists conversations across connections", asyn
     const first = new SqliteConversationStore(path, { createId: () => "persistent-conversation" });
     conversationId = await first.createConversation();
     await first.appendMessage(conversationId, { role: "assistant", content: "Saved" });
+    await first.saveSummary({
+      conversationId,
+      summary: "Decisão preservada.",
+      summarizedThroughMessageId: 1,
+    });
     first.close();
 
     const second = new SqliteConversationStore(path);
@@ -74,10 +79,100 @@ test("SQLite conversation store persists conversations across connections", asyn
         (await second.getLastMessages(conversationId, 12)).map((message) => message.content),
         ["Saved"],
       );
+      assert.equal((await second.getSummary(conversationId))?.summary, "Decisão preservada.");
+      assert.equal(
+        (await second.getSummary(conversationId))?.summarizedThroughMessageId,
+        1,
+      );
     } finally {
       second.close();
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("SQLite persists summary and selects exactly eight eligible messages", async () => {
+  const store = new SqliteConversationStore(":memory:", {
+    clock: () => new Date("2026-12-22T12:00:00.000Z"),
+  });
+  try {
+    const conversationId = await store.createConversation();
+    for (let index = 1; index <= 18; index += 1) {
+      await store.appendMessage(conversationId, {
+        role: index % 2 === 1 ? "user" : "assistant",
+        content: `message-${index}`,
+      });
+    }
+
+    const eligible = await store.getEligibleMessages(conversationId, 0, 8, 8);
+    assert.deepEqual(
+      eligible.map(({ id, content }) => [id, content]),
+      Array.from({ length: 8 }, (_, index) => [index + 1, `message-${index + 1}`]),
+    );
+    await store.saveSummary({
+      conversationId,
+      summary: "Decisões e pendências preservadas.",
+      summarizedThroughMessageId: eligible[7]!.id,
+    });
+    assert.deepEqual(await store.getSummary(conversationId), {
+      conversationId,
+      summary: "Decisões e pendências preservadas.",
+      summarizedThroughMessageId: 8,
+      updatedAt: new Date("2026-12-22T12:00:00.000Z"),
+    });
+    assert.throws(() =>
+      store.database
+        .prepare(
+          `INSERT INTO conversation_summaries
+             (conversation_id, summary, summarized_through_message_id, updated_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(
+          conversationId,
+          "x".repeat(601),
+          8,
+          "2026-12-22T12:00:00.000Z",
+        ),
+    );
+
+    const belowNextThreshold = await store.getEligibleMessages(
+      conversationId,
+      8,
+      8,
+      8,
+    );
+    assert.deepEqual(
+      belowNextThreshold.map(({ id }) => id),
+      [9, 10],
+    );
+    for (let index = 19; index <= 24; index += 1) {
+      await store.appendMessage(conversationId, {
+        role: index % 2 === 1 ? "user" : "assistant",
+        content: `message-${index}`,
+      });
+    }
+    const nextEligible = await store.getEligibleMessages(
+      conversationId,
+      8,
+      8,
+      8,
+    );
+    assert.deepEqual(
+      nextEligible.map(({ id }) => id),
+      [9, 10, 11, 12, 13, 14, 15, 16],
+    );
+
+    store.database
+      .prepare("DELETE FROM conversations WHERE id = ?")
+      .run(conversationId);
+    assert.equal(
+      store.database
+        .prepare("SELECT conversation_id FROM conversation_summaries")
+        .all().length,
+      0,
+    );
+  } finally {
+    store.close();
   }
 });

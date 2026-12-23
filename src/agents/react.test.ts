@@ -4,6 +4,7 @@ import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import type { Serialized } from "@langchain/core/load/serializable";
 import { ChatOpenAI } from "@langchain/openai";
 import { GraphRecursionError } from "@langchain/langgraph";
+import { estimateTokens } from "../context/tokens.js";
 import { MemoryOperationsStore } from "../store/memory-store.js";
 import { createReactStrategy } from "./react.js";
 
@@ -86,6 +87,11 @@ test("ReAct uses the prebuilt graph, records ordered actions, and counts model c
   assert.equal(result.answer, "Há um alerta ativo.");
   assert.equal(result.metrics.llCalls, 2);
   assert.ok(result.metrics.latencyMs >= 0);
+  assert.equal(result.metrics.promptTokenUsage?.source, "estimated");
+  assert.deepEqual(
+    Object.keys(result.metrics.contextBreakdown ?? {}).sort(),
+    ["currentRequest", "history", "operational", "system"],
+  );
   assert.deepEqual(
     result.trace.map((event) => event.type),
     ["action", "observation", "answer"],
@@ -136,6 +142,90 @@ test("ReAct injects memories for the request user into the current message", asy
   assert.ok(currentMessage instanceof HumanMessage);
   assert.match(String(currentMessage.content), /Orion releases happen on Tuesdays/);
   assert.match(String(currentMessage.content), /When can I release\?/);
+});
+
+test("ReAct merges a pruning batch and includes the resulting summary in context", async () => {
+  let receivedPrompt = "";
+  let summarizedMessages = 0;
+  const strategy = createReactStrategy({
+    store: new MemoryOperationsStore(),
+    modelFactory: () =>
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+    summarizer: async ({ previousSummary, messages }) => {
+      assert.equal(previousSummary, "Checkout apresentou lentidão.");
+      summarizedMessages = messages.length;
+      return {
+        summary: "Decisão: observar checkout. Pendente: revisar p99.",
+        summarizedThroughMessageId: 8,
+        summaryTokens: estimateTokens("Decisão: observar checkout. Pendente: revisar p99."),
+      };
+    },
+    agentFactory: () => ({
+      async *stream(input) {
+        const currentMessage = input.messages.at(-1);
+        receivedPrompt = String(currentMessage?.content);
+        yield { messages: [...input.messages, new AIMessage("Resumo mantido.")] };
+      },
+    }),
+  });
+
+  const result = await strategy.run({
+    prompt: "Qual o próximo passo?",
+    maxIterations: 1,
+    summaryContext: {
+      previousSummary: "Checkout apresentou lentidão.",
+      messages: Array.from({ length: 8 }, (_, index) => ({
+        id: index + 1,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `mensagem-${index + 1}`,
+        createdAt: new Date("2026-12-22T12:00:00.000Z"),
+      })),
+    },
+  });
+
+  assert.equal(summarizedMessages, 8);
+  assert.match(receivedPrompt, /Decisão: observar checkout/);
+  assert.equal(
+    result.summaryUpdate?.summarizedThroughMessageId,
+    8,
+  );
+  assert.equal(result.answer, "Resumo mantido.");
+});
+
+test("ReAct keeps using the prior summary when the fake summarizer fails", async () => {
+  let receivedPrompt = "";
+  const strategy = createReactStrategy({
+    store: new MemoryOperationsStore(),
+    modelFactory: () =>
+      new ChatOpenAI({ model: "test-model", apiKey: "test-key-not-for-network-use" }),
+    summarizer: async () => {
+      throw new Error("fake summarization failure");
+    },
+    agentFactory: () => ({
+      async *stream(input) {
+        receivedPrompt = String(input.messages.at(-1)?.content);
+        yield { messages: [...input.messages, new AIMessage("Chat continua.")] };
+      },
+    }),
+  });
+
+  const result = await strategy.run({
+    prompt: "Continue",
+    maxIterations: 1,
+    summaryContext: {
+      previousSummary: "Pendência: validar pagamento.",
+      messages: Array.from({ length: 8 }, (_, index) => ({
+        id: index + 1,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `mensagem-${index + 1}`,
+        createdAt: new Date("2026-12-22T12:00:00.000Z"),
+      })),
+    },
+  });
+
+  assert.match(receivedPrompt, /Pendência: validar pagamento/);
+  assert.equal(result.answer, "Chat continua.");
+  assert.equal(result.summaryUpdate, undefined);
 });
 
 test("ReAct offers forget_preference only when a validated userId is present", async () => {

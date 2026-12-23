@@ -3,7 +3,10 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import { createModel, LogicalModelCallCounter } from "./model.js";
 import type { ReasoningStrategy, StrategyInput } from "./strategy.js";
-import { ConversationMessageInputSchema } from "../models/conversation.js";
+import {
+  ConversationMessageInputSchema,
+  ConversationSummaryContextSchema,
+} from "../models/conversation.js";
 import { MemoryUserIdSchema } from "../models/memory.js";
 import { PromptComposer } from "../services/prompt-composer.js";
 import {
@@ -28,6 +31,15 @@ import {
   createForgetPreferenceTool,
 } from "./memory-tools.js";
 import type { OperationsData } from "../store/seed-data.js";
+import {
+  estimateContextBreakdown,
+  normalizePromptTokenUsage,
+} from "../context/tokens.js";
+import {
+  createConversationSummarizer,
+  runConversationSummarizerSafely,
+  type ConversationSummarizer,
+} from "./conversation-summarizer.js";
 
 const PlanOutputSchema = z
   .object({
@@ -70,6 +82,7 @@ const StrategyInputSchema = z
     maxIterations: z.number().int().positive(),
     history: z.array(ConversationMessageInputSchema).optional(),
     userId: MemoryUserIdSchema.optional(),
+    summaryContext: ConversationSummaryContextSchema.optional(),
   })
   .strict();
 
@@ -111,6 +124,7 @@ export interface PlanAndExecuteOptions {
   planner?: Planner;
   executor?: Executor;
   replanner?: Replanner;
+  summarizer?: ConversationSummarizer;
   modelFactory?: typeof createModel;
   fetch?: typeof globalThis.fetch;
 }
@@ -139,14 +153,31 @@ export function createPlanAndExecuteStrategy(
 ): ReasoningStrategy {
   const store = options.store ?? new MemoryOperationsStore();
   const modelFactory = options.modelFactory ?? createModel;
+  const summarizer = options.summarizer ?? createConversationSummarizer();
 
   return {
     name: "plan-and-execute",
     async run(input: StrategyInput) {
-      const { prompt, maxIterations, history = [], userId } =
+      const {
+        prompt,
+        maxIterations,
+        history = [],
+        userId,
+        summaryContext,
+      } =
         StrategyInputSchema.parse(input);
+      const started = performance.now();
+      const summaryUpdate =
+        summaryContext?.messages.length === 8
+          ? await runConversationSummarizerSafely(summarizer, summaryContext)
+          : null;
+      const conversationSummary =
+        summaryUpdate?.summary ?? summaryContext?.previousSummary ?? null;
       const promptComposer = new PromptComposer();
-      const historyPrompt = promptComposer.compose(history, prompt).prompt;
+      const historyPrompt = promptComposer.withConversationSummary(
+        promptComposer.compose(history, prompt).prompt,
+        conversationSummary,
+      );
       const memories = userId && options.memoryStore
         ? await options.memoryStore.recall(userId, prompt)
         : [];
@@ -154,7 +185,6 @@ export function createPlanAndExecuteStrategy(
         historyPrompt,
         memories.map(({ fact }) => fact),
       );
-      const started = performance.now();
       const maxActions = Math.min(maxIterations, 8);
       const tools = createOpsTools(store, { fetch: options.fetch });
       const forgetPreferenceTool =
@@ -314,10 +344,31 @@ export function createPlanAndExecuteStrategy(
       return {
         answer: result.answer,
         trace: result.trace,
+        ...(summaryUpdate ? { summaryUpdate } : {}),
         metrics: {
           llCalls: Math.max(llCalls, callCounter.calls),
           latencyMs: Math.max(0, performance.now() - started),
           recalledMemories: memories.length,
+          promptTokenUsage: normalizePromptTokenUsage(
+            callCounter.promptTokens,
+            [
+              PLANNER_PROMPT,
+              EXECUTOR_PROMPT,
+              REPLANNER_PROMPT,
+              historyPrompt,
+              conversationSummary ?? "",
+              memories.map(({ fact }) => fact).join("\n"),
+            ].join("\n"),
+          ),
+          contextBreakdown: estimateContextBreakdown({
+            system: `${PLANNER_PROMPT}\n${EXECUTOR_PROMPT}\n${REPLANNER_PROMPT}`,
+            history: [
+              conversationSummary ?? "",
+              history.map(({ content }) => content).join("\n"),
+            ].filter(Boolean).join("\n"),
+            currentRequest: prompt,
+            operational: memories.map(({ fact }) => fact).join("\n"),
+          }),
         },
       };
     },
